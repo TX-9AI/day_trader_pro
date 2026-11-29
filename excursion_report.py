@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/excursion_report.py — v3.9 — MFE/MAE distributions from the
+day_trader_pro/excursion_report.py — v4.0 — MFE/MAE distributions from the
+v4.0  2026-11-29 — dtp r588 / R5 of the Saturday brief 2026-11-28 (the operator, 2026-11-28: "The Sunday work list &
+      briefing recommendations are a yes"). --warehouse: ONE DAY FROM THE WAREHOUSE, WITH OR WITHOUT A LOCAL BUNDLE.
+      The Saturday brief's excursion line found no source for 11-25 or 11-27: control keeps no trades/<day>/ DBs since
+      the v2 EOD install, and the default path reads neither reports/warehouse/ nor S3 (test_eod_excursion_source A
+      pins that, on purpose). --warehouse reads reports/warehouse/fleet_trades_<day>.json when control still has it
+      (the bundle eod_analysis CONSOLIDATE writes, the same read as --bundles-dir), else builds that same bundle from
+      s3 raw/trades with warehouse_reader.build (the sanctioned reader: LIST + GET, read only; the bundle is NOT
+      written). Same output file as a --bundles-dir warehouse run (_bundle_warehouse), never the local run's. One
+      session only: --since with it is REFUSED (rc 2), as for any bundle; an S3 failure exits 1 naming it. The default
+      path and --bundles-dir are unchanged. Gate tests/check_excursion_s3.py X1-X6.
 v3.9  2026-11-08 — dtp r536 / CHK.12 — a missing trades/ root is NO DB SOURCE, not a
       FileNotFoundError: a --since run reaches its REFUSED path (rc 2) again.
 v3.8  2026-09-26 — r433 — REPORTS_DIR honours $DTP_REPORTS_DIR. A checker was
@@ -989,6 +999,25 @@ def build_report(rows, day, src, skipped, mode, hints=None,
     return "\n".join(out) + "\n"
 
 
+def _s3_bundle(day: str):
+    """v4.0 — the fleet_trades_<day> bundle rebuilt from S3 by warehouse_reader.build (read only), its progress lines
+    sent to stderr so the report on stdout stays clean. Raises on an S3 / import failure (the caller names it)."""
+    import contextlib
+    import warehouse_reader as _wr
+    with contextlib.redirect_stdout(sys.stderr):
+        return _wr.build(day), "s3://%s/%s/trades/dt=%s/" % (_wr.BUCKET, _wr.PREFIX, day)
+
+
+def load_warehouse_day(day: str):
+    """v4.0 — -> (rows, src). The local warehouse bundle when control still has it, else the same bundle from S3."""
+    local = os.path.join(REPORTS_DIR, "warehouse", f"fleet_trades_{day}.json")
+    if os.path.exists(local):
+        return _rows_from_json(local), f"{local}  [SOURCE: WAREHOUSE via {os.path.dirname(local)}]"
+    bundle, where = _s3_bundle(day)
+    return list(bundle.get("trades") or []), (f"{where} via warehouse_reader.build, no local bundle  "
+                                              f"[SOURCE: WAREHOUSE via S3]")
+
+
 def main():
     ap = argparse.ArgumentParser(description="MFE/MAE report from the "
                                              "consolidated fleet trades file")
@@ -1000,6 +1029,9 @@ def main():
     ap.add_argument("--bundles-dir", default=None,
                     help="force the BUNDLE source and read it from here "
                          "(e.g. reports/warehouse); skips the per-box DBs")
+    ap.add_argument("--warehouse", action="store_true",
+                    help="v4.0: one day from the warehouse - reports/warehouse/fleet_trades_<day>.json, else the same "
+                         "bundle rebuilt from S3 (read only)")
     ap.add_argument("--strategy", help="strategy substring filter")
     ap.add_argument("--by", default="exit", choices=sorted(GROUP_KEYS),
                     help="group the table and floor sweep by this dimension "
@@ -1008,8 +1040,21 @@ def main():
                     help="live rows (default: paper)")
     args = ap.parse_args()
 
-    all_rows, src = load_day(args.date, args.since or "",
-                             bundles_dir=args.bundles_dir or "")
+    if args.warehouse:
+        if args.bundles_dir or args.since:
+            print("REFUSED: --warehouse reads ONE session's bundle; it takes neither --bundles-dir (it IS the "
+                  "warehouse bundle) nor --since (a bundle holds one day - run it per day).", file=sys.stderr)
+            sys.exit(2)
+        try:
+            all_rows, src = load_warehouse_day(args.date)
+        except Exception as e:                                  # noqa: BLE001
+            print(f"No warehouse bundle for {args.date}: no reports/warehouse/fleet_trades_{args.date}.json on "
+                  f"control and the S3 read failed ({type(e).__name__}: {str(e)[:160]}).", file=sys.stderr)
+            sys.exit(1)
+        args.bundles_dir = os.path.join(REPORTS_DIR, "warehouse")   # the same output file as the nightly's run
+    else:
+        all_rows, src = load_day(args.date, args.since or "",
+                                 bundles_dir=args.bundles_dir or "")
     if all_rows is None:
         print(f"No trades/{args.date}/*_trades.db and no "
               f"fleet_trades_{args.date}.json/.csv — nothing collected for "
@@ -1060,7 +1105,10 @@ def main():
 
     hints = []
     if not rows:
-        if "(" not in src:   # fell back to fleet_trades json/csv — DBs absent
+        if args.warehouse:   # v4.0: the warehouse's answer for the day, not a missing source
+            hints.append(f"the warehouse bundle for {args.date} holds no closed {'LIVE' if args.live else 'PAPER'} "
+                         f"trade with telemetry")
+        elif "(" not in src:   # fell back to fleet_trades json/csv — DBs absent
             hints.append(f"trades/{args.date}/ per-symbol DBs not collected yet "
                          f"— the EOD chain lands them ~16:05 ET; re-run after "
                          f"the close (fallback file {os.path.basename(src)} "
@@ -1077,7 +1125,7 @@ def main():
         if not hints:
             hints.append("no trades closed in this window yet")
     window = (f"since {args.since}" if args.since else "that day only")
-    if args.bundles_dir:
+    if args.bundles_dir and "[SOURCE:" not in src:
         src = f"{src}  [SOURCE: WAREHOUSE via {args.bundles_dir}]"
     text = build_report(rows, f"{args.date} ({window})", src, skipped,
                         "LIVE" if args.live else "PAPER", hints=hints,

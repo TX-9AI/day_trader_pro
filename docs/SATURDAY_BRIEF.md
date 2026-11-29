@@ -1,4 +1,8 @@
-# THE SATURDAY BRIEF — spec v3.4
+# THE SATURDAY BRIEF — spec v3.5
+
+**v3.5 · 2026-11-29 · dtp r588 (R4 and R5 of the Saturday brief 2026-11-28)**: text only; the layout, the timer, the run order, every item's window and the CLOSE are unchanged. The operator, 2026-11-28: *"The Sunday work list & briefing recommendations are a yes"*. (1) **The QQQ cash date is Mon 2026-11-30** (Runaway cash, PARK paper-walled, OTV5 r161), not "the 12-04 cash test" or "the cash start 2026-12-07": the QQQ-only view, the decisions in progress, the Hunt line and 4.3 say so, and 4.3 is "The QQQ cash-test readiness checklist". 4.2 keeps its run window (the last run is Saturday 12-05; from 2026-12-07 the brief skips it); whether it still runs on 12-05 is the operator's call. (2) **The watch list's three boxes are retired**: NVDA, AMD and META were terminated 2026-11-27 (with CRM and AVGO), their forward n frozen at 1 / 1 / 3; the list and the bar stay as sealed. Gate `tests/check_saturday_brief.py` v2.8 (S49). (3) **The excursions run per day with `--warehouse`** (dtp `excursion_report.py` v4.0, R5): the local
+warehouse bundle, else the same bundle rebuilt from S3; the old `--since <Mon>` line needed per-box DBs control no longer
+keeps. Gate `tests/check_excursion_s3.py` X1–X6.
 
 **v3.4 · 2026-11-27 · dtp r586 (SATLONG.1, REC-20261126-4)**: two additions; the layout, the brief's own timer, the run order and the CLOSE are unchanged. The operator, 2026-11-26: *"that Saturday report should be the long form version of what was left out of the nightly reports to keep them lightweight & relevant"*. One new scorer, `tools/saturday_long.py` v1.0 (`--fri <Fri> --out <WORK>`, read only), writes both. (1) **Paper vs cash — edge transfer (2A).** Per cash box and symbol: the cash trades against each fire's paper twin, else the strict-fill model's prediction (precomputed, or computed by the study's own code), the slippage against the row's mark, fees beside, and the cumulative book from each symbol's cash start, flagged against the minimum-edge baseline `MIN_EDGE_EV_PER_TRADE_USD` (a named constant in the tool, 0 until the operator sets it; never a config or env knob). (2) **Leads — full ledger (2B).** Every row of `~/reviews/schedule/leads.tsv` by status, and every forward scorer's full cumulative block, dated. Gate `tests/check_saturday_brief.py` v2.7 (S42–S47).
 
@@ -218,7 +222,7 @@ never re-derive a figure it prints.** A day without a daily candle leaves that d
   worst trades with their exit reason. Fees per day and for the week are the by-day table's fees column (old §1.6).
 - **MFE/MAE**: per setup the median MFE and MAE in dollars over the position (MFE from the trade CSV's `mfe_premium`,
   MAE from the warehouse row's `mae_premium`) and the median capture (P&L / MFE).
-- **the QQQ-only view** beside the fleet totals (the 12-04 cash test is QQQ only): the same row, QQQ trades only.
+- **the QQQ-only view** beside the fleet totals (the QQQ cash test, from Mon 2026-11-30, is QQQ only): the same row, QQQ trades only.
 - **risk**: the worst day; the longest losing-trade streak this week and in the epoch (and the one standing now); the
   longest red-day streak; the epoch's drawdown from its peak (equity, peak and its day, the largest drawdown with
   its dates, how far below the peak it stands now); **peak capital deployed** per day (the most premium open at one
@@ -238,10 +242,14 @@ never re-derive a figure it prints.** A day without a daily candle leaves that d
 - **the R ledger and excursions** (performance commentary):
 
       /home/ubuntu/day_trader_pro/venv/bin/python /home/ubuntu/OTV5/tests/r_ledger.py --from <Mon> --to <Fri>
-      /home/ubuntu/day_trader_pro/venv/bin/python /home/ubuntu/day_trader_pro/excursion_report.py --since <Mon> --date <Fri>
+      # once per session of the week (Mon..Fri, half days and holidays skipped); --warehouse (dtp r588) reads
+      # reports/warehouse/fleet_trades_<day>.json, else rebuilds that bundle from S3, read only
+      DTP_REPORTS_DIR=<WORK>/excursions /home/ubuntu/day_trader_pro/venv/bin/python \
+        /home/ubuntu/day_trader_pro/excursion_report.py --date <day> --warehouse
 
   The BOOK line (n, net, R, e/t, capture) and setup × side rows. The R ledger's R is average win over |average
-  loss|; say so beside any R figure. Excursions are BUNDLE-sourced (OTV5 has no `excursions.py` yet; a 3C item).
+  loss|; say so beside any R figure. Excursions are BUNDLE-sourced, one session per run (`--since` needs per-box DBs,
+  which control no longer keeps; OTV5 has no `excursions.py` yet; a 3C item).
   `fit_readiness.py` (dtp, `--from/--to`) is used **only** to name a setup that crossed a fittability line this week;
   its "READY" counts signal rows, not trades (D7), so it is never reported as readiness.
 
@@ -343,7 +351,7 @@ the bundles is reported.
 **The Runaway equity watch (v3.3)**, standing, every Saturday. The operator, 2026-11-22: *"I would keep any poor
 performers on runaway on notice to potentially be cut"*; *"Can you put a trend bar for runaway on the equities to see if
 they are trending in the right direction or the wrong direction for that setup?"* The list and the bar are frozen in
-`~/reviews/runaway_watch_20261122/WATCH.md` (sealed before the 2026-11-23 open; on notice NVDA, AMD, META). A
+`~/reviews/runaway_watch_20261122/WATCH.md` (sealed before the 2026-11-23 open; on notice NVDA, AMD, META: the three boxes were retired 2026-11-27 with CRM and AVGO, so their forward n is frozen at 1 / 1 / 3 and the bar can no longer be reached; the list and the bar stay as sealed). A
 watch-list symbol is **recommended for cutting** from Runaway when its Runaway trades from 2026-11-23 on number at least
 8 and their net EV a trade (at the mark, after fees) is below zero; at 8 or more with EV at or above zero it comes
 **off the list**; past trades never count; half days are not sessions. One scorer computes it,
@@ -376,7 +384,7 @@ with the boxes that were in cash mode and traded nothing. A BELOW BASELINE symbo
 yes. Report only.
 
 **Decisions in progress (every Saturday brief dated on or before 2026-12-04).** The operator decides the Hunt and
-OGAP before the 12-04 cash test; until then 2A shows the numbers they decide on. From 2026-12-05 the OGAP line and
+OGAP before the QQQ cash start (Mon 2026-11-30); until then 2A shows the numbers they decide on. From 2026-12-05 the OGAP line and
 the Hunt line leave the brief; OGAP vs PARK stays every Saturday until its rule's decision point or the operator's
 OGAP decision, whichever comes first. None of the three makes an R-item in section 4; 4.3 carries the decisions as
 readiness items.
@@ -399,7 +407,7 @@ decision rule, fixed 2026-11-14 and stated verbatim every week:** "Decide when e
 have EV > 0 and correlation < 0.5. Keep neither if neither clears zero." Until that point is reached it is REPORT
 ONLY: the brief says how many index trades each has and makes no recommendation in section 4.
 
-**The Hunt line.** The Hunt stays on paper; the operator decides it before the 12-04 cash test. From
+**The Hunt line.** The Hunt stays on paper; the operator decides it before the QQQ cash start (Mon 2026-11-30). From
 `weekly_facts.md` (and `~/reviews/hunt_side.csv`): LiquidityHunt by side (call, put), the week and the epoch: n,
 gross, EV a trade with its interval, fees beside, net; the latest study verdicts that name the Hunt (2B), one line
 each with their ids. REPORT ONLY: the decision is theirs.
@@ -661,9 +669,9 @@ recommended if the code is broken (not to spec or malfunctioning). **"Nothing to
 the foot, a short table **Still open from last week**: one line per open recommendation, id and status (still open
 / superseded / done by r…). A recommendation that is done is listed once, then dropped.
 
-**4.2 The QQQ cash size table (every Saturday until 2026-12-07; the last run is 12-05).** The operator, 2026-11-11:
+**4.2 The QQQ cash size table (every Saturday through 12-05, the last run; the QQQ cash start moved to Mon 2026-11-30, and whether 4.2 still runs on 12-05 is the operator's call).** The operator, 2026-11-11:
 "On the weekend prior, let's do a table of $250/$500 & $500/$750 with a cap at the ramp max", and "just brief it
-every weekend until the date arrives". **On or after 2026-12-07 the brief skips this item and does not mention it.**
+every weekend until the date arrives". **On or after 2026-12-07 the brief skips this item and does not mention it** (the run window, kept when the cash start moved to 11-30).
 Source: every QQQ trade in `~/reviews/trades/*.csv` from 2026-10-26 through the Friday (OTV4TEST rows out), with
 Breakout's stop premium from the warehouse trade row (`load_trades`, `stop_premium`). Two schemes, the per-trade cap
 equal to the ramp max (`OT_BREAKOUT_BUDGET_USD`; `OT_ORB_BUDGET_USD` before OTV5 r125) in both. **The ramp max is read
@@ -697,7 +705,7 @@ Breakout trade with neither a usable stop premium nor width and distance goes to
 **Report only:** the operator sets the size, the ramp and the cap themselves when they activate cash. It is not a
 study (never in `WEEKEND_STUDIES.md`), and it is a reference table in section 4, never an R-item.
 
-**4.3 The 12-04 cash-test readiness checklist (every Saturday brief dated on or before 2026-12-04).** The cash test is
+**4.3 The QQQ cash-test readiness checklist (every Saturday brief dated on or before 2026-12-04; QQQ cash from Mon 2026-11-30).** The cash test is
 QQQ only, the normal budget, one RTH session, with a careful log review after. One line per item, each marked
 **DONE** (with the evidence), **OPEN**, or **WAITING ON THE OPERATOR**:
 1. **`OT_DAILY_LOSS_LIMIT` confirmed** for the QQQ box: the value the bot runs with, read from the QQQ box's start-up

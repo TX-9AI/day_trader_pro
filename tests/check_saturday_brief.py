@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_saturday_brief.py  v2.7
+day_trader_pro/tests/check_saturday_brief.py  v2.8
+v2.8  2026-11-29  dtp r588 (R4 of the Saturday brief 2026-11-28; the operator, 2026-11-28: "The Sunday work list &
+      briefing recommendations are a yes"). Spec v3.5: the QQQ cash date is Mon 2026-11-30, the watch list's three
+      boxes are retired. S22, S22b and S29 anchor 4.3 as "THE QQQ CASH-TEST READINESS CHECKLIST" (prompt) and "The QQQ
+      cash-test readiness checklist" (spec), not "THE 12-04 ...". NEW S49: neither the prompt nor the spec's body (from
+      its first section, so the changelog's history stays) says "12-04 cash test" / "12-04 CASH-TEST" or "cash start
+      2026-12-07"; both name Mon 2026-11-30 for QQQ cash in the QQQ-only view and 4.3; 4.2 keeps its run window (the
+      last run 12-05, skipped from 2026-12-07); the watch list's NVDA, AMD, META line says the three were retired
+      2026-11-27 with their forward n frozen at 1 / 1 / 3, the list and the bar as sealed. BORN RED on f334cfe at S22,
+      S22b, S29 (the new anchors) and S49.
 v2.7  2026-11-27  dtp r586 (SATLONG.1, REC-20261126-4). The operator, 2026-11-26: "that Saturday report should be the long
       form version of what was left out of the nightly reports to keep them lightweight & relevant". NEW S42-S47, the
       one new scorer tools/saturday_long.py DRIVEN on fixtures: S42 2A carries PAPER VS CASH - EDGE TRANSFER (after the
@@ -662,13 +671,13 @@ _c1 = p.find("THE QQQ CASH SIZE TABLE")
 ck("S22", bool(_c) and "on or after 2026-12-07, skip it" in _c and "$250, ramp max $500" in _c
    and "$500, ramp max $750" in _c and "cap = the ramp max" in _c and "never rounded up to 1" in _c
    and "fees beside it (never in it)" in _c and "REPORT ONLY" in _c and "~/reviews/trades/*.csv" in _c
-   and "never an R-item" in _c and p.find("  ## 4. RECOMMENDATIONS") < _c1 < p.find("4.3 THE 12-04 CASH-TEST READINESS"),
+   and "never an R-item" in _c and p.find("  ## 4. RECOMMENDATIONS") < _c1 < p.find("4.3 THE QQQ CASH-TEST READINESS"),
    "the prompt's section 4 (4.2) sizes QQQ under both schemes until 2026-12-07, refuses not floors, report only")
 _c8 = spec.split("**4.2 The QQQ cash size table", 1)[-1][:3800] if "**4.2 The QQQ cash size table" in spec else ""
 ck("S22b", bool(_c8) and "On or after 2026-12-07 the brief skips this item" in _c8 and "| A | $250 | $500 |" in _c8
    and "| B | $500 | $750 |" in _c8 and "never rounded up to one" in _c8 and "Report only:" in _c8
    and "never an R-item" in _c8
-   and spec.find("\n## 4. RECOMMENDATIONS") < spec.find("**4.2 The QQQ cash size table") < spec.find("**4.3 The 12-04"),
+   and spec.find("\n## 4. RECOMMENDATIONS") < spec.find("**4.2 The QQQ cash size table") < spec.find("**4.3 The QQQ cash-test readiness"),
    "the spec's 4.2 names the same two schemes, the refusal, the date stop and report only")
 # S22c (v1.8, dtp r551): THE SIZING RULE IS THE CODE'S. OTV5 _size_geometry floors Breakout's risk count at 1 and
 # falls back to geometry; r550 wrote min(floor(...), floor(...)) with no floor and sent a missing stop to NOT MEASURED.
@@ -778,11 +787,11 @@ PLACE = {   # part -> phrases that must sit inside it (prompt, spec)
             "code hygiene, each written as a proposed backlog row"],
            ["PART 1", "backlog.json", "**Documentation corrections, as backlog items** (old §4)",
             "**Code hygiene, as backlog items** (old §5)", "<!-- RETIRED-SEARCH"]),
-    "4": (["4.1 RANKED", "4.2 THE QQQ CASH SIZE TABLE", "4.3 THE 12-04 CASH-TEST READINESS CHECKLIST",
+    "4": (["4.1 RANKED", "4.2 THE QQQ CASH SIZE TABLE", "4.3 THE QQQ CASH-TEST READINESS CHECKLIST",
            "OT_DAILY_LOSS_LIMIT", "auto-exercise", "the Hunt decision", "the OGAP decision", "the test-day log checklist",
            "4.4 NEXT WEEK'S CALENDAR", "2026-11-26 closed", "2026-11-27 a half day", "the Fed and CPI", "earnings",
            "4.5 THE SUNDAY WORK LIST, LAST", "DELICATE", "ROUTINE", "The brief ENDS with it"],
-          ["**4.1 Ranked recommendations.**", "**4.2 The QQQ cash size table", "**4.3 The 12-04 cash-test readiness",
+          ["**4.1 Ranked recommendations.**", "**4.2 The QQQ cash size table", "**4.3 The QQQ cash-test readiness",
            "`OT_DAILY_LOSS_LIMIT` confirmed", "auto-exercise", "**The Hunt decision**", "**the OGAP decision**",
            "**The test-day log checklist**", "**4.4 Next week's calendar.**", "2026-11-26 is closed",
            "2026-11-27 is a half day", "the Fed and CPI", "earnings on our symbols",
@@ -1229,6 +1238,25 @@ ck("S48", not _err48 and len(_k4m) == 3 and (_t48.get("k4") or {}).get("cmp") ==
    "hash-checked, cached quotes): %s; a data failure stays NOT MEASURED and says which (%s)"
    % (_k4m, _err48 or {k: v.get("cmp_src") for k, v in _v48.items() if k != "k4"}))
 shutil.rmtree(_t42, ignore_errors=True)
+
+# S49 (v2.8, dtp r588 / R4 of the Saturday brief 2026-11-28): the QQQ cash date is 11-30; the watch list's boxes retired
+_body49 = spec[spec.find("\n## THE OPERATOR'S RULINGS"):] if "\n## THE OPERATOR'S RULINGS" in spec else ""
+_stale49 = [s for s in ("12-04 cash test", "12-04 CASH-TEST", "12-04 cash-test", "cash start 2026-12-07")
+            if s in p or s in _body49]
+_qv49 = (p.split("THE QQQ-ONLY VIEW", 1)[-1][:120], _body49.split("**the QQQ-only view**", 1)[-1][:120])
+_w49p = p.split("on\n       notice NVDA, AMD, META", 1)[-1][:260] if "notice NVDA, AMD, META" in p else ""
+_w49s = _body49.split("on notice NVDA, AMD, META", 1)[-1][:260] if "on notice NVDA, AMD, META" in _body49 else ""
+_43p = p.split("4.3 THE QQQ CASH-TEST READINESS CHECKLIST", 1)[-1][:160]
+_43s = _body49.split("**4.3 The QQQ cash-test readiness checklist", 1)[-1][:160]
+ck("S49", bool(_body49) and not _stale49
+   and all("Mon 2026-11-30" in x for x in _qv49) and "Mon 2026-11-30" in _43p and "Mon 2026-11-30" in _43s
+   and "on or after 2026-12-07, skip it" in p and "On or after 2026-12-07 the brief skips this item" in _body49
+   and "Saturday 12-05, the last run" in p and "through 12-05, the last run" in _body49
+   and all(("RETIRED 2026-11-27" in w or "retired 2026-11-27" in w) and "1 / 1 / 3" in w
+           and "the list and the bar stay as sealed" in w for w in (_w49p, _w49s))
+   and "**v3.5 ·" in spec and spec.startswith("# THE SATURDAY BRIEF — spec v3.5"),
+   "the QQQ cash date is Mon 2026-11-30 in the prompt and the spec's body (stale: %s), 4.2's window kept, the watch "
+   "list's NVDA/AMD/META retired 2026-11-27 with forward n 1 / 1 / 3 (prompt %r)" % (_stale49, _w49p[:60]))
 
 print()
 if FAILS:

@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """
-tests/check_claude_boot.py  v1.1
+tests/check_claude_boot.py  v1.2
+v1.2  2026-11-29  dtp r588 / R3 of the Saturday brief 2026-11-28 (the operator, 2026-11-28: "The Sunday work list &
+      briefing recommendations are a yes"). B2 NO LONGER DEPENDS ON THE LIVE AGENT. It ran --status-only against the
+      real tmux server and wanted "this box HAS a live claude session (this one)", so the 11-28 03:20 ET sweep, run
+      from the headless Saturday-brief session while the operator's 1-REPORTER agent was down, read B2 RED on the
+      agent's state, not on the code. B2 now drives --status-only on a PRIVATE tmux socket (CLAUDE_BOOT_TMUX_SOCKET,
+      the socket B13 uses) holding ONE fake session whose pane runs a process named `claude` (a sh script), and
+      wants "up (cb_fake_reporter)"; NEW B2b, the control: the same private socket with no session reads "down
+      (none)" whatever the real agent is doing. No tmux on the box: B2 and B2b SKIP with the reason (not a verdict).
 v1.1  2026-09-20  r404 / OPS.31 — B14/B15/B15b/B16. THE ALERT'S TIMESTAMP IS
       ET RATHER THAN UTC WEARING AN ET LABEL; THE MODULE DOCSTRING MAY NOT
       NAME A FLAG THAT DOES NOT EXIST, NOR OMIT ONE THAT DOES; AND NO FAILURE
@@ -16,7 +24,8 @@ is SILENT on control, because — unlike the OTV4TEST fork's box — control run
 no `optionsbot` and there is therefore no boot alert for a status to ride on.
 
   B1  both binaries resolve with NO login PATH          (the fork's hard one)
-  B2  an EXISTING claude session means it raises NOTHING (the safety property)
+  B2  an EXISTING claude session means it raises NOTHING (the safety property) - on its own fake session (v1.2)
+  B2b and with no session on that private socket it reads DOWN, whatever the live agent does (v1.2)
   B3  the resurrected agent carries the operator's REAL permissions
   B4  `--guarded` is a real opt-in, exporting BEFORE the binary
   B8  it continues the last conversation and never `--fork-session`s
@@ -40,6 +49,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BOOT = os.path.join(ROOT, "tools", "claude_boot.py")
@@ -120,12 +130,51 @@ def main() -> int:
     tmpd = tempfile.mkdtemp(prefix="cb_")
     st = os.path.join(tmpd, "AGENT_STATUS")
 
-    # ── B2/B7 — this box HAS a live claude session (this one). The raiser must
-    # see it and raise nothing, and must exit 0.
-    rc, out = run(["--status-only"], {"CLAUDE_BOOT_STATUS": st})
-    ck("B2", rc == 0 and "up (" in out,
-       "--status-only REPORTS the live agent and changes nothing: {}".format(
-           out.strip().splitlines()[-1] if out.strip() else "(no output)"))
+    # ── B2/B7 — an existing claude session: the raiser must see it, raise
+    # nothing, and exit 0. 🔑 v1.2: ITS OWN FAKE SESSION, NEVER THE LIVE AGENT.
+    # Up to v1.1 this asked the REAL tmux server for "this one", so the 11-28
+    # 03:20 ET sweep (headless, the operator's agent down overnight) read B2 red
+    # on the agent's state. Now: a PRIVATE socket (as B13), one session whose
+    # pane runs a process NAMED claude - a /bin/sh script file called claude
+    # that loops on sleep (the kernel names a script's process after the script,
+    # so pgrep -x matches; a copy of sleep would not do: coreutils here is one
+    # multi-call binary that refuses an unknown name) - and nothing else there.
+    tmux2 = cb._resolve("tmux")
+    sock2 = os.path.join(tmpd, "b2.sock")
+    fake = os.path.join(tmpd, "claude")
+    skip2 = ""
+    if not tmux2:
+        skip2 = "no tmux binary on this box"
+    else:
+        try:
+            with open(fake, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\n# check_claude_boot B2: a fake agent\nn=0\n"
+                         "while [ $n -lt 120 ]; do sleep 1; n=$((n+1)); done\n")
+            os.chmod(fake, 0o755)
+        except OSError as e:
+            skip2 = "cannot stage the fake claude ({})".format(type(e).__name__)
+    if skip2:
+        print("  B2   SKIP  {} - B2 needs a private tmux server; not a verdict".format(skip2))
+        print("  B2b  SKIP  {}".format(skip2))
+        rc, out = run(["--status-only", "--quiet"], {"CLAUDE_BOOT_STATUS": st,
+                                                     "CLAUDE_BOOT_TMUX_SOCKET": sock2})
+    else:
+        subprocess.run([tmux2, "-S", sock2, "new-session", "-d", "-s", "cb_fake_reporter",
+                        fake], capture_output=True, timeout=30)
+        time.sleep(1.0)
+        try:
+            rc, out = run(["--status-only"], {"CLAUDE_BOOT_STATUS": st,
+                                              "CLAUDE_BOOT_TMUX_SOCKET": sock2})
+        finally:
+            subprocess.run([tmux2, "-S", sock2, "kill-server"], capture_output=True, timeout=15)
+        last2 = out.strip().splitlines()[-1] if out.strip() else "(no output)"
+        ck("B2", rc == 0 and "claude_boot: up (cb_fake_reporter)" in out,
+           "--status-only REPORTS the fake session on its private socket and changes nothing: {}".format(last2))
+        rc2b, out2b = run(["--status-only", "--quiet"], {"CLAUDE_BOOT_STATUS": os.path.join(tmpd, "AS_2b"),
+                                                         "CLAUDE_BOOT_TMUX_SOCKET": sock2})
+        ck("B2b", rc2b == 0 and "claude_boot: down (none)" in out2b,
+           "the same private socket with no session reads DOWN, so B2 never reads the live agent: {}".format(
+               out2b.strip().splitlines()[-1] if out2b.strip() else "(no output)"))
     ck("B7", rc == 0, "exit code is 0 so a raise failure cannot fail the "
                       "unit (rc={})".format(rc))
 

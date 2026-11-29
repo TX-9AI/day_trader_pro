@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/daily_recap.py  v1.8
+day_trader_pro/tools/daily_recap.py  v1.9
+v1.9  2026-11-29  dtp r588 / R1 of the Saturday brief 2026-11-28 (the operator, 2026-11-28: "The Sunday work list &
+      briefing recommendations are a yes") — LEAD_STUDY_RX accepts a dotted queue id: L-20's source_study
+      WS.14_20261123 resolved to no folder (the recap's "no forward summary yet", the Saturday brief's "no study
+      folder found") because the rx only joined parts with "_". A "." now joins parts too (letters or digits on both
+      sides, so ".." or a path never matches; names only, as before).
 v1.8  2026-11-26  dtp r585 / LEADS.1 — THE RECAP SHOWS THE STANDING LEADS THAT MOVED TODAY. The operator, 2026-11-26:
       "If you could include in the daily recap any standing leads under evaluation that made forward progress
       (further study, shadow, seeded a new study, or recommend incorporating)." NEW lead_section (read only) gives
@@ -1224,7 +1229,9 @@ LEAD_FORWARD = ("FORWARD", "FORWARD-SHADOW")
 LEAD_ORDER = ("RECOMMEND", "FORWARD", "FORWARD-SHADOW", "CHECKING", "RUNNING", "INPUT", "PARKED")   # then the rest, CLOSED last
 LEAD_ROWS_MAX = 12             # the section stays short (the operator likes the recap's format)
 LEAD_RECOMMEND_RX = re.compile(r"\brecommend(s|ed|ing)?\s+incorporat", re.I)
-LEAD_STUDY_RX = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")    # a study folder name, e.g. PARK_S2_20261126
+# v1.9 (dtp r588): a dotted queue id is a folder name too (WS.14_20261123, the pin-gate lead L-20); a lone "."
+# never matches (a separator needs a letter or digit on both sides), so ".." and a path cannot
+LEAD_STUDY_RX = re.compile(r"\b[A-Z][A-Z0-9]*(?:[._][A-Z0-9]+)+\b")    # a study folder name, e.g. PARK_S2_20261126
 LEAD_DATE_RX = re.compile(r"^\d{4}-\d\d-\d\d$")
 
 

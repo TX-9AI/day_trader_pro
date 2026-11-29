@@ -1,5 +1,23 @@
 #!/usr/bin/env python3
-# day_trader_pro/warehouse_coverage.py — v1.12
+# day_trader_pro/warehouse_coverage.py — v1.13
+# v1.13 (2026-11-29) — dtp r588 / R2 of the Saturday brief 2026-11-28 (the operator, 2026-11-28: "The Sunday work list &
+#   briefing recommendations are a yes"). (a) A HALF DAY'S PLAN CHECKS AND STRATEGY NOTES ARE SILENT, NOT A GAP. On
+#   2026-11-27 (13:00 close) `derived_plan_check` and `derived_strategy_note` read `MISS: ALL 9 live`. Read on 11-29
+#   before this change (S3 LIST, no bodies): 0 objects under dt=2026-11-27 and dt=2026-11-28 for both, against 439 /
+#   422 on 11-25, while derived_plan_tick (the same pusher) landed on all 14 boxes that day and on 9 on 11-28 - the
+#   pusher ran and had nothing to ship (dt= is the PUSH day, so an 11-27 row left behind would have landed under
+#   11-28). OTV5 r145 refuses every entry on a half day at the first gate, so no setup is asked: plan_check rows are
+#   written only by an asked plan (strategy/plan.write_row with checks), the INACTIVE row close_tick writes carries
+#   none, and strategy_note has writers only in an evaluation. Nothing was written because nothing ran. NEW
+#   expectation EVERY_FULL_DAY: EVERY on a full session; on a market_calendar.is_half_day day verdict HALF_DAY
+#   (rendered ◇ with HALF_DAY_NOTE, never a failure), whatever landed. derived_plan_tick stays EVERY, so a stopped
+#   pusher on a half day is still a GAP. (b) THE SIX UNDECLARED STREAMS ARE DECLARED (each read ❓ UNDECLARED every
+#   day, and UNDECLARED counts as a stream-day that needs an answer): chain_listing, chain_rest and market_metrics
+#   (the box-side capture timers: every live box every session 11-20..11-27, the half day included) EVERY;
+#   option_candles_runs (capture_all's run manifest, dt= the run night; none on 11-23, a lone SPX rerun on 11-26;
+#   dtp morning_check v1.5 grades it) CONDITIONAL; candles_full (interval=/sym=/pulled=) and corporate_events
+#   (kind=/sym=/pulled=) have no dt= partition, so a day board can never see them: CONDITIONAL, saying so.
+#   Gate tests/check_warehouse_coverage.py W1-W6.
 # v1.12 (2026-11-08) — dtp r535 / CONST.1 — the bucket is config.WAREHOUSE_BUCKET (the one dtp copy; tests/check_const_parity.py pins it to OTV5's).
 # v1.11 (2026-10-31) — dtp r519. derived_gate_disposition IS CONDITIONAL: A DAY WITH NO GATE CHANGE WRITES NONE. The
 #   writer is edge-triggered (OTV5 analysis/gate_report.py: a row on BLOCKED, CHANGED or CLEARED, never per tick), and
@@ -273,6 +291,8 @@ COLLECTION_START = os.environ.get("OT_WAREHOUSE_START", "2026-08-13")
 #                              third fact, and it must not be collapsed into
 #                              CONDITIONAL or the report stops noticing the day
 #                              the others go quiet
+#                 EVERY_FULL_DAY  EVERY on a full session; on a 13:00 half day no setup is asked (OTV5 r145), so
+#                              silence is expected and the row reads HALF_DAY, never a gap (v1.13)
 #                 CONDITIONAL  only when the event happened; absence proves nothing
 #                 DEAD         retired or never installed; absence is correct
 #   GRAIN         record       one object per row/line   -> object count IS volume
@@ -320,8 +340,10 @@ STREAM_POLICY = {
                               "raw character axis readings — the corpus the "
                               "bands get fitted from while BANDS_SET=False"),
     "derived_plan_tick":        ("EVERY", "pusher", "the plan spine"),
-    "derived_plan_check":       ("EVERY", "pusher", "one row per VARIABLE per plan per tick"),
-    "derived_strategy_note":    ("EVERY", "pusher", "one row per strategy EVALUATION"),
+    # v1.13 — EVERY_FULL_DAY: written only when a setup is ASKED, and on a half day none is (OTV5 r145, every entry
+    # refused at the first gate). 2026-11-27: 0 objects on all boxes, the pusher's plan_tick present (see v1.13).
+    "derived_plan_check":       ("EVERY_FULL_DAY", "pusher", "one row per VARIABLE per plan per tick"),
+    "derived_strategy_note":    ("EVERY_FULL_DAY", "pusher", "one row per strategy EVALUATION"),
     # r519 — CONDITIONAL, as derived_level_event: the writer is edge-triggered (a row on BLOCKED / CHANGED / CLEARED),
     # so a box whose gates never changed verdict - SPX 2026-10-30, capped at 10:00 - writes none. The pusher itself
     # is still graded EVERY by derived_plan_tick / plan_check / strategy_note above.
@@ -336,6 +358,17 @@ STREAM_POLICY = {
     "derived_character_ledger": ("CONDITIONAL", "pusher", "BANDS_SET=False since r85 — emits no state"),
     "derived_exit_counterfactual": ("CONDITIONAL", "pusher", "only when a flow exit WOULD have fired"),
     "chain_snapshots":   ("CONDITIONAL", "record", "only boxes that TRADED; NOT reconstructible after the session"),
+    # v1.13 — the six streams that read ❓ UNDECLARED every day (Saturday brief 2026-11-28 §3A), declared from a LIST
+    # of dt=2026-11-20..11-28: OTV5 tools/capture_all.py and the box's capture timers write them, not s3_push.
+    "chain_listing":     ("EVERY", "file",   "capture: the day's option chain listing, one object per box"),
+    "chain_rest":        ("EVERY", "batch",  "capture: REST chain quotes, one object per chain run"),
+    "market_metrics":    ("EVERY", "batch",  "capture: TastyTrade market metrics (IV rank etc.)"),
+    "option_candles_runs": ("CONDITIONAL", "file", "capture_all's option-candles run manifest; dt= is the run "
+                                                   "night, a cut run resumes later - graded by morning_check"),
+    "candles_full":      ("CONDITIONAL", "file", "no dt= partition (interval=/sym=/pulled=): a day board cannot "
+                                                 "grade it; its readers list the pulled= keys"),
+    "corporate_events":  ("CONDITIONAL", "file", "no dt= partition (kind=/sym=/pulled=): a day board cannot "
+                                                 "grade it; its readers list the pulled= keys"),
     "circuit_breaker":   ("CONDITIONAL", "record", "only on a breaker trip"),
     # ⬛ r280 — SUPERSEDED, KEPT BECAUSE IT IS THE WARNING. It read
     # ("EVERY", "record", "...LIVE (r280 corrected 'never installed')") after
@@ -501,9 +534,15 @@ def check_streams(s3, day, want, counts=False):
         # persists across loop iterations — one accepted stream would have
         # stamped its exemption onto every stream after it.
         accepted_boxes = []
+        grade = expect
+        if expect == "EVERY_FULL_DAY":                        # v1.13: EVERY, except on a half day
+            grade = "HALF_DAY" if _is_half_day(day) else "EVERY"
         if partial:
             verdict = "PARTIAL_BY_DESIGN"
-        elif expect == "EVERY" or expect.startswith("EVERY_LINEAGE:"):
+        elif grade == "HALF_DAY":
+            verdict = "HALF_DAY"
+            note = HALF_DAY_NOTE + " (" + note + ")"
+        elif grade == "EVERY" or expect.startswith("EVERY_LINEAGE:"):
             # r453 — EVERY_LINEAGE:<L> is EVERY graded only against boxes of
             # lineage L; every other live box is NOT USED, printed by name with
             # the policy's reason. ⚠️ ONE BRANCH, NOT TWO: a separate branch
@@ -603,7 +642,7 @@ def report_streams(s3, days, counts=False):
             mark = {"OK": "✅", "GAP": "🔴", "OWNER_SILENT": "⚠️",
                     "CONDITIONAL": "◇", "DEAD": "·", "ACCEPTED": "▪",
                     "RESOLVED": "❗", "PARTIAL_BY_DESIGN": "◐",
-                    "UNDECLARED": "❓"}[r["verdict"]]
+                    "UNDECLARED": "❓", "HALF_DAY": "◇"}[r["verdict"]]
             # ⚠️ WIDTH IS THE CONSTRAINT AND NOT TASTE — this is read over
             # Termius on a phone. The longest declared stream name is
             # `derived_exit_counterfactual` at 27, so the column is 27.
@@ -628,7 +667,7 @@ def report_streams(s3, days, counts=False):
             # ⚠️ THE NOTE GOES ON ITS OWN LINE. Appended, it pushed the widest
             # row past 140 characters, and a line that soft-wraps on a phone is
             # one the operator reconstructs by eye before reading (§19).
-            if r["verdict"] in ("CONDITIONAL", "DEAD", "UNDECLARED"):
+            if r["verdict"] in ("CONDITIONAL", "DEAD", "UNDECLARED", "HALF_DAY"):
                 for chunk in textwrap.wrap(r["note"], 54):
                     _log("STREAMS", f"       {chunk}")
             # ⚠️ AN ACCEPTED LOSS PRINTS EVERY RUN, WITH ITS REASON. An absence
@@ -772,6 +811,18 @@ def _dt_days(s3, datatype):
             if part.startswith("dt="):
                 days.add(part[3:])
     return sorted(days)
+
+
+HALF_DAY_NOTE = ("half day (13:00 close): no entries, no setup asked (OTV5 r145) - silent is expected; "
+                 "derived_plan_tick still grades the pusher")
+
+
+def _is_half_day(day):
+    """v1.13 — a listed 13:00 early close (the repo's own calendar). Unknown: False, so the day is graded EVERY."""
+    try:
+        return bool(market_calendar.is_half_day(_date.fromisoformat(day)))
+    except Exception:                                          # noqa: BLE001
+        return False
 
 
 def _is_session(day):

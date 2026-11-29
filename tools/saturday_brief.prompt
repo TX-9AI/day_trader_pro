@@ -44,7 +44,7 @@ THE NUMBERS FIRST (spec "The numbers (v3.0)"), before section 1 (about 30 s, S3 
      (n, W-L, gross, EV, interval, fees, net = gross − fees, x gross trailing), setup x side, by day (with what decided
      the day, one clause), by symbol, entries by time bucket, the five best and five worst with their exit reason;
      fees per day and week; MFE/MAE per setup (median MFE and MAE in dollars, median capture).
-     · THE QQQ-ONLY VIEW beside the fleet totals (the 12-04 cash test is QQQ only).
+     · THE QQQ-ONLY VIEW beside the fleet totals (the QQQ cash test, from Mon 2026-11-30, is QQQ only).
      · RISK: the worst day; the longest losing streak of trades (week, epoch, standing now) and of red days; the
        epoch's drawdown from the peak (peak and its day, the largest drawdown and its dates, how far below the peak
        now); peak capital deployed per day (fleet and QQQ) against the operator's comfort of about a quarter of $25k
@@ -58,7 +58,11 @@ THE NUMBERS FIRST (spec "The numbers (v3.0)"), before section 1 (about 30 s, S3 
        any day that disagrees named. It is how the operator knows the totals are complete.
      · THE R LEDGER AND EXCURSIONS (performance commentary): the BOOK line and setup x side rows of
        /home/ubuntu/day_trader_pro/venv/bin/python /home/ubuntu/OTV5/tests/r_ledger.py --from <Mon> --to <Fri>
-       (its R is average win over |average loss|: say so beside any R), and excursion_report.py (bundle-sourced).
+       (its R is average win over |average loss|: say so beside any R), and excursion_report.py (bundle-sourced), ONE
+       RUN PER SESSION of the week (dtp r588; never --since, which needs per-box DBs control no longer keeps):
+         DTP_REPORTS_DIR=<WORK>/excursions /home/ubuntu/day_trader_pro/venv/bin/python \
+           /home/ubuntu/day_trader_pro/excursion_report.py --date <day> --warehouse
+       (reports/warehouse/fleet_trades_<day>.json, else that bundle rebuilt from S3, read only).
        fit_readiness only to name a setup that crossed a fittability line; never reported as readiness.
   ### 1B. GIVEBACK ON EXITS, NEVER RIGHT ON ENTRIES, AND EACH SETUP AGAINST ITS HISTORY
      · GIVEBACK: ~/reviews/giveback.csv is the headline (the week's total given back out of peak open profit, the
@@ -131,7 +135,8 @@ THE NUMBERS FIRST (spec "The numbers (v3.0)"), before section 1 (about 30 s, S3 
          cd /home/ubuntu/day_trader_pro && ./venv/bin/python tools/runaway_watch.py --through <this Friday> \
            --md <WORK>/runaway_watch.md --json <WORK>/runaway_watch.json
        The list and the bar are FROZEN in ~/reviews/runaway_watch_20261122/WATCH.md (sealed before 2026-11-23; on
-       notice NVDA, AMD, META): a watch-list symbol is RECOMMENDED for cutting from Runaway when its Runaway trades from
+       notice NVDA, AMD, META - all three boxes RETIRED 2026-11-27 with CRM and AVGO, their forward n frozen at 1 / 1 / 3, so the bar can no
+       longer be reached; the list and the bar stay as sealed): a watch-list symbol is RECOMMENDED for cutting from Runaway when its Runaway trades from
        2026-11-23 on number at least 8 AND their net EV a trade (at the mark, after fees) is below zero; at 8+ with EV
        at or above zero it comes OFF THE LIST; past trades never count. Show its watch-list table (forward n, net, EV a
        trade against the bar, status ON NOTICE / RECOMMEND CUT / OFF THE LIST) and its per-equity table (n, net, net EV
@@ -156,7 +161,7 @@ THE NUMBERS FIRST (spec "The numbers (v3.0)"), before section 1 (about 30 s, S3 
        and say which boxes were in cash mode with no trade. A BELOW BASELINE symbol goes to section 4 as a
        recommendation for the operator's yes, never a decision; a few cash trades are a small sample: say n each time.
      · DECISIONS IN PROGRESS, every Saturday brief dated on or before 2026-12-04 (the operator decides the Hunt and
-       OGAP before the 12-04 cash test). REPORT ONLY; none of them makes an R-item in section 4.
+       OGAP before the QQQ cash start, Mon 2026-11-30). REPORT ONLY; none of them makes an R-item in section 4.
      · OGAP (standing, every Saturday from 2026-11-16 through 2026-12-04; OTV5 OGAP.1, Park's friend's opening-gap trade; QQQ paper to OTV5 r148, paper on every box from r149 OGAP.4,
        dormant on a live box; its index rows and its equity rows reported apart). Its OWN
        line: never in the 10-26..11-27 window EV, the theories or "ex worst setup". Every OGAP row to date in
@@ -266,8 +271,8 @@ THE NUMBERS FIRST (spec "The numbers (v3.0)"), before section 1 (about 30 s, S3 
      · 4.1 RANKED, each with Why (n, $, the part it cites), Class, Touches and the Decision needed from the
        operator; a "Still open from last week" table at the foot. Never a knob, a study toggle, a resting
        take-profit or a new order rule.
-     · 4.2 THE QQQ CASH SIZE TABLE (standing, every Saturday UNTIL the cash start 2026-12-07; the last run is
-       Saturday 12-05). If this Saturday is on or after 2026-12-07, skip it and do not mention it. Otherwise take
+     · 4.2 THE QQQ CASH SIZE TABLE (standing, every Saturday through Saturday 12-05, the last run; the QQQ cash
+       start moved to Mon 2026-11-30 and the run window was kept: whether it still runs on 12-05 is the operator's call). If this Saturday is on or after 2026-12-07, skip it and do not mention it. Otherwise take
        every QQQ trade in ~/reviews/trades/*.csv dated 2026-10-26 through this Friday (OTV4TEST rows out) and
        re-size each entry under two schemes, with the per-trade cap = the ramp max (OT_BREAKOUT_BUDGET_USD; OT_ORB_BUDGET_USD before OTV5 r125) in both.
        The ramp max is read only by Breakout's _size_geometry, so it binds Breakout's rows only (dormant since OTV5
@@ -292,7 +297,7 @@ THE NUMBERS FIRST (spec "The numbers (v3.0)"), before section 1 (about 30 s, S3 
        interval. A Breakout trade with neither a usable stop premium nor width and distance goes to NOT MEASURED
        by trade_id. REPORT ONLY: the operator sets the size, the ramp and the cap themselves when they activate
        cash. It is not a study (never in WEEKEND_STUDIES.md), and it sits in section 4 as a reference table, never an R-item.
-     · 4.3 THE 12-04 CASH-TEST READINESS CHECKLIST (every Saturday brief dated on or before 2026-12-04; QQQ only,
+     · 4.3 THE QQQ CASH-TEST READINESS CHECKLIST (every Saturday brief dated on or before 2026-12-04; QQQ cash from Mon 2026-11-30; QQQ only,
        the normal budget, one RTH session, a careful log review after). Each item DONE (with evidence), OPEN, or
        WAITING ON THE OPERATOR: (1) OT_DAILY_LOSS_LIMIT confirmed for the QQQ box: the start-up banner's
        catastrophic_loss_cap= value from the QQQ box's bot.log (grep -m1 -F, the line only) beside OTV5 config.py's

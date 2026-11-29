@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_daily_recap.py  v1.10
+day_trader_pro/tests/check_daily_recap.py  v1.11
+v1.11 2026-11-29  dtp r588 / R1 of the Saturday brief 2026-11-28 (daily_recap v1.9). The operator, 2026-11-28: "The
+      Sunday work list & briefing recommendations are a yes". NEW (BORN RED on f334cfe):
+  R37 a dotted queue id resolves: lead_study_dirs("WS.14_20261123") is that one folder beside WS.14_20261120 and
+      WS.14_20261121 (the pin-gate lead L-20); a bare "WS.14" matching three folders stays unresolved; "a.b", ".."
+      and "WS..14_1" resolve nothing; a FORWARD lead on WS.14_20261123 carries its forward summary's dated line
 v1.10 2026-11-26  dtp r585 / LEADS.1 (daily_recap v1.8, daily_recap.sh v1.4, daily_brief v1.9). The operator,
       2026-11-26: "If you could include in the daily recap any standing leads under evaluation that made forward
       progress (further study, shadow, seeded a new study, or recommend incorporating)." R11 wants daily_brief v1.9;
@@ -1444,6 +1449,31 @@ except Exception as e:                                   # noqa: BLE001 (HEAD: r
 except SystemExit as e:
     _ok36, _m36 = False, "SystemExit %s (recs takes no --leads)" % e
 ck("R36", _ok36, _m36)
+
+# ── R37 (v1.11, R1 of the Saturday brief 2026-11-28): a dotted queue id resolves to its study folder ──────────────
+try:
+    _ST37 = os.path.join(TMP, "r37", "studies")
+    for _n37 in ("WS.14_20261120", "WS.14_20261121", "WS.14_20261123", "PARK_S2_20261126"):
+        os.makedirs(os.path.join(_ST37, _n37), exist_ok=True)
+    write(os.path.join(_ST37, "WS.14_20261123", "FORWARD_SUMMARY.md"),
+          "**Status:** NOT DECIDABLE: 2/10 fresh changed fires (from 2026-11-23).\n")
+    _mtime_et(os.path.join(_ST37, "WS.14_20261123", "FORWARD_SUMMARY.md"), 2026, 11, 27, 16, 10)
+    _L37 = os.path.join(TMP, "r37", "leads.tsv")
+    write(_L37, _LHDR + _lead("L-20", "WS.14 pin gate keep/refine/remove", "FORWARD", "2026-11-27", "WS.14_20261123",
+                              dr="gate stays as it runs"))
+    _d37 = DR.lead_study_dirs("WS.14_20261123", _ST37)
+    _d37b = DR.lead_study_dirs("WS.14", _ST37)
+    _d37c = (DR.lead_study_dirs("a.b + ..", _ST37), DR.lead_study_dirs("WS..14_1", _ST37))
+    _d37d = DR.lead_study_dirs("PARK_S2_20261126 + WS.14_20261123", _ST37)
+    _f37 = DR.lead_section("2026-11-27", _L37, _ST37)["rows"][1][4]
+    _ok37 = (_d37 == ["WS.14_20261123"] and _d37b == [] and _d37c == ([], [])
+             and _d37d == ["PARK_S2_20261126", "WS.14_20261123"]
+             and _f37.startswith("11-27 16:10 ET: NOT DECIDABLE: 2/10 fresh changed fires")
+             and "no forward summary" not in _f37)
+    _m37 = "WS.14_20261123 -> %s; WS.14 -> %s; bad -> %s; pair -> %s; L-20 %r" % (_d37, _d37b, _d37c, _d37d, _f37[:70])
+except Exception as e:                                   # noqa: BLE001
+    _ok37, _m37 = False, "%s: %s" % (type(e).__name__, e)
+ck("R37", _ok37, _m37)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print()
