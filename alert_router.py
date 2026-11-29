@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# day_trader_pro/alert_router.py — v0.4.0
+# day_trader_pro/alert_router.py — v0.4.1
+# v0.4.1 (2026-11-29) — dtp r589 / ROUTE.2 — A TRIAGE "now" IS SENT NOW. alert_triage v1.1 reads OTV5 r165's
+#   cash-critical pages (BOOKING FAILED AFTER A LIVE FILL, the order guard's "still unresolved after", UNRECORDED
+#   POSITION at the broker) and an adoption on a live box (ADP) as CRITICAL, feed "now". Until now _place ignored the
+#   feed except for the digest hold: a MSG was grouped GROUP_HOLD_S at P1 and an ADP queued at P2. _place now treats
+#   feed "now" as it treats CRIT_RE: never grouped, P0. CRIT_RE carries the same three phrases (the triage's
+#   regex, word for word), so a router with no triage (or a triage that raised) still sends them at P0. BLIND / SIGHT
+#   episodes, direct copies, the digest and pacing are unchanged. Gate tests/check_alert_triage.py v1.1 T16.
 # v0.4.0 (2026-11-08) — dtp r540 / ROUTE.1 — EVERY ALERT CONTROL TAKES IS TRIAGED BY ITS EVENT TYPE, AS IT ARRIVES.
 #   The operator, 2026-11-08: "The telegram alerts should be flowing to control—that's your 'notification' when
 #   something happens. You get the message instead of the operator & you decide how to triage that whilst queuing the
@@ -85,7 +92,7 @@ from datetime import datetime
 import config
 import ettime
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 
@@ -115,7 +122,10 @@ CODE_PRIO = {"BLD": P_HIGH, "SEE": P_HIGH, "DN": P_HIGH, "HCF": P_CRIT, "EXR": P
              "ENT": P_TRADE, "EXT": P_TRADE, "RCV": P_TRADE, "ADP": P_TRADE, "PHN": P_TRADE,
              "UP": P_LOW, "SUM": P_LOW, "ORF": P_LOW, "MSG": P_HIGH}
 CRIT_RE = re.compile(r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|DISK|RECONCILE MISMATCH|could not be cancelled|"
-                     r"LONE SHORT|GO TO TASTYTRADE NOW", re.IGNORECASE)
+                     r"LONE SHORT|GO TO TASTYTRADE NOW|"
+                     # v0.4.1 (ROUTE.2): the same three phrases as alert_triage v1.1 (OTV5 r165's page texts)
+                     r"BOOKING FAILED AFTER A LIVE FILL|ORDER GUARD\b[^\n]*\bstill unresolved after|"
+                     r"UNRECORDED POSITION at the broker", re.IGNORECASE)
 STATUS_KINDS = ("working", "recovered", "info", "critical")
 
 
@@ -304,7 +314,8 @@ class Router:
             return self._blind(box, rec, now)
         if code == "SEE":
             return self._sight(box, rec, now)
-        if code in GROUP_CODES and rec.get("via") == "control" and not CRIT_RE.search(rec.get("text", "")):
+        now_crit = feed == "now" or bool(CRIT_RE.search(rec.get("text", "")))     # v0.4.1: the triage's "now"
+        if code in GROUP_CODES and rec.get("via") == "control" and not now_crit:
             gk = (code, (rec.get("cause") or "") if code != "MSG" else _shape(rec.get("text"), box))
             g = self.groups.get(gk)
             if g is None:
@@ -314,7 +325,7 @@ class Router:
         if rec.get("via") != "control":
             return None                               # the box delivered it; nothing to send
         prio = CODE_PRIO.get(code, P_LOW)
-        if CRIT_RE.search(rec.get("text", "")):
+        if now_crit:
             prio = P_CRIT
         self._enqueue(Msg(rec.get("text", ""), prio, ["%s|%s" % (box, rec.get("id"))], now, label=code))
         return None

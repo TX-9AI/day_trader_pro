@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/alert_triage.py — v1.0
+day_trader_pro/alert_triage.py — v1.1
+v1.1  2026-11-29  dtp r589 / ROUTE.2 — THE CASH-CRITICAL PAGES OF OTV5 X1 AND THE ORDER GUARD ARE CRITICAL, AND AN
+      ADOPTION ON A LIVE BOX IS CRITICAL. Before QQQ's first cash session (Mon 2026-11-30) four box pages that mean money
+      at the broker with no plan reached control as ordinary alerts: the three below come as code MSG (OTHER, grouped,
+      P1) and an adoption as code ADP (TRADE, P2). CRIT_RE now also names, copied from OTV5 2810f7a (r165):
+        "BOOKING FAILED AFTER A LIVE FILL"      main.py _x1_booking_failed (a confirmed live fill whose booking raised)
+        "ORDER GUARD [..] .. still unresolved after"   execution/order_guard.py _give_up_check (a suspect order the
+                                                guard gave up on; the page says "still unresolved", the log
+                                                "UNRESOLVED"); the guard's other ORDER GUARD pages are unchanged
+        "UNRECORDED POSITION at the broker"     main.py _intraday_adopt's deferral page
+      so they classify CRITICAL: feed "now", claude_must_look. An ADP record is CRITICAL unless the record itself says
+      the box is paper (`mode` PAPER, else `paper` true); a record with neither (every OTV5 r165 ADP: no meta) is
+      CRITICAL. Nothing else moves. The router (v0.4.1) honours feed "now". Gate tests/check_alert_triage.py v1.1 T15-T17.
 v1.0  2026-11-08  dtp r540 / ROUTE.1 — CONTROL TRIAGES EACH ALERT AS IT ARRIVES, BY EVENT TYPE. NOTHING POLLS A BOX.
       The operator, 2026-11-08, on the per-minute triage timer (deleted in dtp r539): "It should be reactionary, by
       event type—not run every minute looking for problems. The telegram alerts should be flowing to control—that's
@@ -46,7 +58,7 @@ from datetime import datetime
 
 import config
 
-__version__ = "1.0"
+__version__ = "1.1"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 KILL_FILE = "TRIAGE_OFF"                # in STATE_DIR: present -> classify and write the inbox, act on nothing
@@ -66,7 +78,10 @@ except Exception:                                                          # noq
 
 CRIT_CODES = {"HCF", "EXR", "SLC", "RCU"}
 CRIT_RE = re.compile(r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|RECONCILE MISMATCH|could not be cancelled|"
-                     r"LONE SHORT|GO TO TASTYTRADE NOW", re.IGNORECASE)
+                     r"LONE SHORT|GO TO TASTYTRADE NOW|"
+                     # v1.1 (ROUTE.2): OTV5 r165's cash-critical pages, word for word (main.py, execution/order_guard.py)
+                     r"BOOKING FAILED AFTER A LIVE FILL|ORDER GUARD\b[^\n]*\bstill unresolved after|"
+                     r"UNRECORDED POSITION at the broker", re.IGNORECASE)
 DISK_RE = re.compile(r"\bDISK\b", re.IGNORECASE)
 REFUSED_RE = re.compile(r"SESSION_LIMIT|sessions has exceeded", re.IGNORECASE)
 REQUESTED_STOP_RE = re.compile(r"shutdown|requested|SIGTERM|midnight|halt|self[_ -]?close|eod|instance stop|update|"
@@ -74,7 +89,7 @@ REQUESTED_STOP_RE = re.compile(r"shutdown|requested|SIGTERM|midnight|halt|self[_
 
 # EVENT TYPE -> (action, operator feed, claude must look)
 POLICY = collections.OrderedDict([
-    ("CRITICAL",     (None,           "now",    True)),    # HCF EXR SLC RCU, emergency/halt/kill/broker words
+    ("CRITICAL",     (None,           "now",    True)),    # HCF EXR SLC RCU, emergency/halt/kill/broker words, ADP live
     ("BLIND_OPEN",   (None,           "now",    True)),    # BLIND with positions: never touched
     ("BLIND",        ("RESTART_FEED", "group",  False)),   # flat box blind
     ("REFUSED",      (None,           "group",  True)),    # the box switches node itself (FEED.13); a redial adds load
@@ -82,7 +97,7 @@ POLICY = collections.OrderedDict([
     ("DISK",         ("PURGE",        "now",    True)),    # PURGE only outside RTH on a flat box
     ("BOT_DOWN",     ("START_BOT",    "group",  False)),   # START_BOT only unexpected, in RTH, flat
     ("BOT_UP",       (None,           "group",  False)),
-    ("TRADE",        (None,           "group",  False)),   # ENT EXT RCV ADP PHN
+    ("TRADE",        (None,           "group",  False)),   # ENT EXT RCV PHN, ADP on a paper box
     ("SUMMARY",      (None,           "group",  False)),   # SUM ORF
     ("OTHER",        (None,           "group",  False)),   # MSG and anything new
 ])
@@ -109,10 +124,21 @@ def scheduled_window(ts):
     return 9 * 60 + 10 <= hm < 9 * 60 + 35 or 15 * 60 + 55 <= hm < 17 * 60 or hm < 30 or hm >= 23 * 60 + 50
 
 
+def paper_box(rec):
+    """v1.1: True only when the record itself says its box is paper (`mode` PAPER, else `paper` true). No field, or a
+    value that is neither, is not paper: an adoption is read as live until the box says otherwise."""
+    mode = rec.get("mode")
+    if isinstance(mode, str) and mode.strip():
+        return mode.strip().upper() == "PAPER"
+    return rec.get("paper") is True
+
+
 def classify(rec):
     code = str(rec.get("code") or "MSG").upper()
     text = str(rec.get("text") or "")
     if code in CRIT_CODES or CRIT_RE.search(text):
+        return "CRITICAL"
+    if code == "ADP" and not paper_box(rec):                    # v1.1: an adoption on a live (or unsaid) box
         return "CRITICAL"
     if code == "DSK" or DISK_RE.search(text):
         return "DISK"

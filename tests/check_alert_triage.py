@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_alert_triage.py  v1.0
+day_trader_pro/tests/check_alert_triage.py  v1.1
+v1.1  2026-11-29  dtp r589 / ROUTE.2 — OTV5 r165's cash-critical pages and a live adoption are CRITICAL and sent now
+      (alert_triage v1.1, alert_router v0.4.1). The page texts below are OTV5 2810f7a's f-strings rendered with sample
+      values (main.py _x1_booking_failed, execution/order_guard.py _give_up_check, main.py _intraday_adopt's deferral).
+  T15  each page (code MSG) classifies CRITICAL, feed now, inbox notify; the guard's other ORDER GUARD pages (clean
+       sweep, filled-and-booked) and a plain MSG stay OTHER / group
+  T16  the router: each page and a live ADP go to the P0 queue, never a group, and the first tick sends them; a plain
+       MSG still waits in its group and an ENT stays P2; a router with no triage still sends the three pages at P0;
+       a plain MSG a triage calls "now" goes to P0, not a group (the feed alone lifts it)
+  T17  ADP: no mode field -> CRITICAL; mode LIVE (any case) -> CRITICAL; mode PAPER or paper true -> TRADE; paper
+       false -> CRITICAL; an ADOPTED LONE SHORT is CRITICAL on a paper box too
 v1.0  2026-11-08  dtp r540 / ROUTE.1 — control triages each alert by event type as it arrives (alert_triage.py v1.0,
       alert_router.py v0.4.0). No box, no Telegram, no EC2: fake clock, fake ssh, fake status poster.
   T1   classify(): every box code maps to its event type; BLIND with positions, BLIND refused by the session limit,
@@ -287,6 +297,93 @@ c.commit()
 c.close()
 o1 = subprocess.run(["bash", "-c", T.FLAT_CMD], capture_output=True, text=True, env=dict(os.environ, HOME=home)).stdout
 ck("T14", o0.strip() == "OPEN 0" and o1.strip() == "OPEN 1", "%r %r" % (o0, o1))
+
+# T15-T17 — ROUTE.2 (v1.1): OTV5 r165's cash-critical pages and the live adoption
+PAGES = {
+    "booking": "\U0001F6A8 QQQ BOOKING FAILED AFTER A LIVE FILL (PARK): KeyError: 'fill_price'. The fill is at the "
+               "broker with no trades.db row. NO NEW ENTRY OF ANY SETUP this session (this process); the reconcile "
+               "adopts and manages the position. Check tastytrade shows ONE position. 11:01 ET",
+    "guard": "\U0001F534 ORDER GUARD [QQQ] \u2014 PARK entry: order 412233 on QQQ   261130P00505000 still unresolved "
+             "after 120 s (status ROUTED). NO NEW ENTRIES on QQQ; exits unaffected. Reconcile adopts any fill. Check "
+             "the order book.",
+    "unrecorded": "\u26a0\ufe0f QQQ UNRECORDED POSITION at the broker: QQQ   261130P00505000. A pending booking holds "
+                  "the leg; the adopt waits for the order guard. 11:02 ET",
+}
+NOT_CRIT = {
+    "guard_clean": "\u2705 ORDER GUARD [QQQ] \u2014 working-order sweep now clean; entries resume.",
+    "guard_booked": "\u2705 ORDER GUARD \u2014 PARK entry: order 412233 filled 1 @ 2.15; booked under PARK.",
+    "plain": "something new",
+}
+ADP_TEXT = ("\U0001F91D OptionsBot ADOPTED POSITION (long) | QQQ | QQQ 505P \u00d71 @ $2.15 | no DB plan \u2014 now "
+            "managing after intraday reconcile | 11:02 ET")
+
+tr, clk, posts, cmds, sd = mk(at(11, 0))
+got15 = {}
+for k, txt in list(PAGES.items()) + list(NOT_CRIT.items()):
+    typ, feed, plan = tr.on_event("QQQ", rec("MSG", txt, id="p." + k))
+    got15[k] = (typ, feed, inbox(sd)[-1]["notify"], plan)
+ok15 = (all(got15[k] == ("CRITICAL", "now", True, None) for k in PAGES)
+        and all(got15[k] == ("OTHER", "group", False, None) for k in NOT_CRIT) and cmds == [])
+ck("T15", ok15, "%r" % got15)
+
+
+def _router(triage):
+    pp = Post()
+    clk = Clock(at(11, 0))
+    if triage is not None:
+        triage.clock = clk
+    rr = ar.Router(pp, state_dir=tempfile.mkdtemp(dir=TMP), clock=clk, spool=False, triage=triage, log=lambda m: None)
+    rr.tick()
+    return rr, pp
+
+
+def _where(rr, aid):
+    """-> ('queue', prio) | ('group', None) | (None, None) for the alert id `aid` on box QQQ."""
+    for prio, _s, m in rr.queue:
+        if "QQQ|%s" % aid in m.ids:
+            return "queue", prio
+    for g in rr.groups.values():
+        if any(str(x.get("id")) == aid for x in g.members.values()):
+            return "group", None
+    return None, None
+
+
+got16, sent16 = {}, {}
+cases16 = [(k, "MSG", txt) for k, txt in PAGES.items()] + [("adp", "ADP", ADP_TEXT), ("plain", "MSG", "something new"),
+                                                           ("ent", "ENT", "QQQ entered PARK")]
+for k, code, txt in cases16:
+    rr, pp = _router(mk(at(11, 0))[0])
+    rr.ingest_alert("QQQ", rec(code, txt, id="r." + k, ts=at(11, 0)))
+    got16[k] = _where(rr, "r." + k)
+    rr.tick()
+    sent16[k] = any(txt in s for _ts, s in pp.sent)
+bare = {}
+for k, txt in PAGES.items():
+    rr, pp = _router(None)
+    rr.ingest_alert("QQQ", rec("MSG", txt, id="b." + k, ts=at(11, 0)))
+    bare[k] = _where(rr, "b." + k)
+stub = type("Now", (), {"on_event": lambda self, b, x: ("CRITICAL", "now", None)})()     # the router's own CRIT_RE
+rr, pp = _router(None)                                                                 # does not know this text:
+rr.triage = stub                                                                       # only the feed can lift it
+rr.ingest_alert("QQQ", rec("MSG", "a plain message the triage calls now", id="s.1", ts=at(11, 0)))
+got16["stub_now"] = _where(rr, "s.1")
+ok16 = (all(got16[k] == ("queue", ar.P_CRIT) and sent16[k] for k in list(PAGES) + ["adp"])
+        and got16["stub_now"] == ("queue", ar.P_CRIT)
+        and got16["plain"] == ("group", None) and not sent16["plain"]
+        and got16["ent"] == ("queue", ar.P_TRADE)
+        and all(bare[k] == ("queue", ar.P_CRIT) for k in PAGES))
+ck("T16", ok16, "routed %r sent %r bare %r" % (got16, sent16, bare))
+
+cases17 = [({}, "CRITICAL"), ({"mode": "LIVE"}, "CRITICAL"), ({"mode": "live"}, "CRITICAL"),
+           ({"mode": "PAPER"}, "TRADE"), ({"mode": "paper"}, "TRADE"), ({"paper": True}, "TRADE"),
+           ({"paper": False}, "CRITICAL"), ({"mode": "LIVE", "paper": True}, "CRITICAL"), ({"mode": ""}, "CRITICAL")]
+got17 = [(kw, T.classify(rec("ADP", ADP_TEXT, **kw)), want) for kw, want in cases17]
+lone = T.classify(rec("ADP", "\U0001F6A8 ADOPTED LONE SHORT (anomaly) | QQQ | x", mode="PAPER"))
+tr, clk, posts, cmds, sd = mk(at(11, 0))
+_typ, feed17, _pl = tr.on_event("QQQ", rec("ADP", ADP_TEXT, id="a.live"))
+row17 = inbox(sd)[-1]
+ck("T17", all(g == w for _kw, g, w in got17) and lone == "CRITICAL" and feed17 == "now" and row17["notify"] is True
+   and row17["type"] == "CRITICAL", "%r lone %s feed %s" % ([x for x in got17 if x[1] != x[2]], lone, feed17))
 
 print()
 if FAILS:
