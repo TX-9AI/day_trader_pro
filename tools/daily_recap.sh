@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# day_trader_pro/tools/daily_recap.sh — v1.4
+# day_trader_pro/tools/daily_recap.sh — v1.5
+# v1.5 (2026-11-30) — dtp r590 / AUTH.1. The session starts through
+#   tools/claude_auth.sh: the long-lived OAuth token is fetched from SSM at run time into CLAUDE_CODE_OAUTH_TOKEN for the
+#   claude child only (the claude.ai sign-in expires 12-03..12-06); a failed fetch logs "token fetch failed, using
+#   stored login" and runs as before. The log names the source (auth=oauth_token|stored_login), never the value.
 # v1.4 (2026-11-26) — dtp r585 / LEADS.1. The leads ledger ($REVIEWS/schedule/leads.tsv, the coordinator's, read only)
 #   goes to context (the day's progressed leads), to the recs step (a lead marked recommend incorporating becomes a
 #   NEW recommendation) and to the brief (section 8, "Leads — forward progress"). No new env variable: the path is
@@ -70,6 +74,10 @@ WORK_ROOT="${DAILY_RECAP_WORK_ROOT:-/home/ubuntu/daily_recap_work}"     # on dis
 SYSTEMCTL="${DAILY_RECAP_SYSTEMCTL:-systemctl}"
 POST_CMD="${DAILY_RECAP_POST:-$PY /home/ubuntu/day_trader_pro/alert_router.py post --kind info}"
 CLAUDE_BIN="${DAILY_RECAP_CLAUDE:-claude}"
+# v1.5 (AUTH.1): the OAuth token helper. A missing helper is the stored login, never a failed job.
+. "$HERE/claude_auth.sh" 2>/dev/null || {
+  claude_auth_prepare() { CLAUDE_AUTH_SOURCE=stored_login; echo "$(date -u +%FT%TZ) claude auth: helper missing, token fetch failed, using stored login (auth=stored_login)" >> "${2:-/dev/null}"; }
+  claude_auth_run() { "$@"; }; claude_auth_forget() { :; }; }
 TOOLS="Bash,Read,Glob,Grep,Write,Edit,TodoWrite"
 MAX_S="${DAILY_RECAP_MAX_S:-2700}"               # the session's hard cap: 45 min
 REVIEW_WAIT_S="${DAILY_RECAP_REVIEW_WAIT_S:-9000}"  # the nightly review's own budget
@@ -119,6 +127,7 @@ if [ "$MODE" = "dry" ]; then
   echo "  pdf:    $PDF $([ -f "$PDF" ] && echo '(exists: a real run would stand down)')"
   echo "  queue:  $QUEUE"
   echo "  budget: ${MAX_S}s session; brief python $BRIEF_PY"
+  echo "  auth:   the OAuth token from SSM at run time, else the stored login (not fetched by --dry)"
   exit 0
 fi
 
@@ -168,7 +177,8 @@ else
   for r in $REPOS; do [ -d "$r/.git" ] && echo "$r $(git -C "$r" status --porcelain 2>/dev/null | sha256sum | cut -c1-16)"; done > "$WORK/repos.pre"
   _deadline_hm="$(TZ=America/New_York date -d "@$(( $(date +%s) + MAX_S ))" +%H:%M)"
   FRI_NOTE=""; [ "$(date -d "$DAY" +%u)" = 5 ] && FRI_NOTE=" (a Friday: this week's queued studies run on the boxes tonight, after you)"
-  ( cd "$WORK" && timeout "$MAX_S" "$CLAUDE_BIN" -p $ISOLATE "$(cat "$PROMPT_FILE")
+  claude_auth_prepare "$CLAUDE_BIN" "$LOG"
+  ( cd "$WORK" && claude_auth_run timeout "$MAX_S" "$CLAUDE_BIN" -p $ISOLATE "$(cat "$PROMPT_FILE")
 
 RUN PARAMETERS (from the wrapper; use them exactly):
   DAY       $DAY$FRI_NOTE
@@ -185,6 +195,7 @@ RUN PARAMETERS (from the wrapper; use them exactly):
       --allowedTools "$TOOLS" --permission-mode acceptEdits --add-dir "$NOTES_DIR" --add-dir "$WORK" \
       < /dev/null >> "$LOG" 2>&1 )
   crc=$?
+  claude_auth_forget
   SESSION="rc=$crc"
   [ "$crc" = "124" ] && log "the session hit its ${MAX_S}s budget (timeout rc=124)"
   # the session never edits the queue: restore it if it did

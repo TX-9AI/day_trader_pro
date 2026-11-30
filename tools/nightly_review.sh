@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# day_trader_pro/tools/nightly_review.sh — v1.1
+# day_trader_pro/tools/nightly_review.sh — v1.2
+# v1.2 (2026-11-30) — dtp r590 / AUTH.1. The session starts through
+#   tools/claude_auth.sh: the long-lived OAuth token is fetched from SSM at run time into CLAUDE_CODE_OAUTH_TOKEN for the
+#   claude child only (the claude.ai sign-in expires 12-03..12-06); a failed fetch logs "token fetch failed, using
+#   stored login" and runs as before. The log names the source (auth=oauth_token|stored_login), never the value.
 # v1.1 (2026-11-08) — dtp r537 / SWEEP.7. EVERY RUN WORKS IN ITS OWN DIRECTORY ON DISK AND REMOVES IT.
 #   🔴 The 11-06 backfill session chose /tmp/nr and /tmp/rev1106 for itself (361M, a 196M derived_1106.json) and left
 #   them: /tmp on control is a 1.9G tmpfs, it reached 80%, and sqlite VACUUM in two checkers failed "disk I/O error".
@@ -53,6 +57,10 @@ WORK_ROOT="${NIGHTLY_REVIEW_WORK_ROOT:-/home/ubuntu/nightly_review_work}"   # on
 POST_CMD="${NIGHTLY_REVIEW_POST:-$PY /home/ubuntu/day_trader_pro/alert_router.py post --kind info}"
 ALIVE_CMD="${NIGHTLY_REVIEW_ALIVE:-}"          # empty: ask alert_router.router_alive (health.json within 120 s)
 CLAUDE_BIN="${NIGHTLY_REVIEW_CLAUDE:-claude}"
+# v1.2 (AUTH.1): the OAuth token helper. A missing helper is the stored login, never a failed job.
+. "$HERE/claude_auth.sh" 2>/dev/null || {
+  claude_auth_prepare() { CLAUDE_AUTH_SOURCE=stored_login; echo "$(date -u +%FT%TZ) claude auth: helper missing, token fetch failed, using stored login (auth=stored_login)" >> "${2:-/dev/null}"; }
+  claude_auth_run() { "$@"; }; claude_auth_forget() { :; }; }
 TOOLS="Bash,Read,Glob,Grep,Write,Edit,TodoWrite"
 MAX_S="${NIGHTLY_REVIEW_MAX_S:-9000}"          # 2.5 h ceiling; the 18:30 check comes first only if it overruns
 SESSION_ID="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || python3 -c 'import uuid;print(uuid.uuid4())')"
@@ -146,6 +154,7 @@ if [ "$MODE" = "dry" ]; then
   echo "  output: $OUT"
   echo "  prior:  ${PRIOR:-(none)}"
   echo "  budget: ${MAX_S}s"
+  echo "  auth:   the OAuth token from SSM at run time, else the stored login (not fetched by --dry)"
   [ -f "$PROMPT_FILE" ] && echo "  prompt file present ($(wc -l < "$PROMPT_FILE") lines)" || echo "  ⚠️ PROMPT FILE MISSING"
   [ -f "$OUT" ] && echo "  (the review exists; a real run would stand down)"
   exit 0
@@ -179,7 +188,8 @@ mkdir -p "$WORK" || { rm -f "$MARKER"; ledger "FAILED mkdir work"; exit 1; }
 trap 'rm -f "$MARKER"; [ -n "${WORK:-}" ] && case "$WORK" in "$WORK_ROOT"/20??-??-??-*) rm -rf -- "$WORK" ;; esac' EXIT
 export TMPDIR="$WORK"
 _deadline_hm="$(TZ=America/New_York date -d "@$(( $(date +%s) + MAX_S ))" +%H:%M)"
-timeout "$MAX_S" "$CLAUDE_BIN" -p $ISOLATE "$(cat "$PROMPT_FILE")
+claude_auth_prepare "$CLAUDE_BIN" "$LOG"
+claude_auth_run timeout "$MAX_S" "$CLAUDE_BIN" -p $ISOLATE "$(cat "$PROMPT_FILE")
 
 RUN PARAMETERS (from the wrapper; use them exactly):
   DAY       $DUE
@@ -190,6 +200,7 @@ RUN PARAMETERS (from the wrapper; use them exactly):
   DEADLINE  you are stopped at $_deadline_hm ET; have the file written well before it" \
   --allowedTools "$TOOLS" >> "$LOG" 2>&1
 rc=$?
+claude_auth_forget
 rm -f "$MARKER"
 if [ -f "$OUT" ]; then
   echo "  ✅ review written: $OUT ($(wc -l < "$OUT") lines)" | tee -a "$LOG"

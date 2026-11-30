@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_nightly_review.py  v1.10
+day_trader_pro/tests/check_nightly_review.py  v1.11
+v1.11 2026-11-30  dtp r590 / AUTH.1 — the session starts with the long-lived OAuth token (tools/claude_auth.sh; the
+      claude.ai sign-in expires 12-03..12-06). NEW N19: a due day with a stub aws (CLAUDE_AUTH_AWS) gives the stub claude
+      the token and logs auth=oauth_token, PRODUCED; with the fetch failing the review is still PRODUCED, the log says
+      "token fetch failed, using stored login" and claude gets no token; the token is in no file the wrapper wrote and
+      no output. NEW N20: a tree with no tools/claude_auth.sh still runs the session (the stored login) and PRODUCES.
+      Fakes from tests/claude_auth_fx.py; no check reads SSM. BORN RED on bc650c1 at N19 N20.
 v1.10 2026-11-23  dtp r581 / REFUSE.1 — N17 reads the prompt's own version (v1.11: step 5 `refusals DAY`, pinned by
       tests/check_refusals.py F6). Same checks otherwise.
 v1.9  2026-11-23  dtp r580 / TRIM.2 wording — N17 reads the prompt's own version (v1.10: PARK and RunawayContinuation
@@ -576,6 +582,54 @@ ck("N17", "A HALF DAY IS A NON-TRADING DAY" in _pr17 and "Yes, just treat them a
 ck("N18", "QQQ paper only" not in _pr17 and "paper on EVERY box from r149 OGAP.4, dormant on a live box" in _pr17
    and "its index rows (QQQ, SPX) and equity rows named apart" in _pr17,
    "the prompt says OGAP runs on every box on paper and splits its index and equity rows")
+
+# N19 / N20 (v1.11, AUTH.1): the OAuth token reaches the session's claude only; a failed fetch or a missing helper is
+# the stored login and the review is still written
+sys.path.insert(0, HERE)
+import claude_auth_fx as AFX  # noqa: E402
+afd = os.path.join(TMP, "authfx")
+AF = AFX.fakes(afd)
+atexts = []
+yes19 = "SET=yes SHA=" + AFX.sha12(AFX.TOKEN)
+no19 = "SET=no SHA=" + AFX.sha12("")
+ax = {"NIGHTLY_REVIEW_CLAUDE": AF["claude"], "CLAUDE_AUTH_AWS": AF["aws"],
+      "NIGHTLY_REVIEW_WORK_ROOT": os.path.join(TMP, "auth_work")}
+reset(os.path.join(rv, "2026-11-06.md"), os.path.join(TMP, "log"), os.path.join(TMP, "marker"))
+os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+a19 = wrap([], "2026-11-06T16:41", rv, extra=ax)
+atexts += [a19.stdout, a19.stderr]
+g19 = (a19.returncode == 0 and os.path.exists(os.path.join(rv, "2026-11-06.md")) and AFX.lines(afd, "claude_calls")
+       == [yes19] and "claude auth: auth=oauth_token" in read(os.path.join(TMP, "log"))
+       and read_ledger().splitlines()[-1].split(" ", 1)[1].startswith("PRODUCED"))
+reset(os.path.join(rv, "2026-11-06.md"))
+AFX.reset(afd, "claude_calls")
+AFX.set_mode(afd, "fail")
+b19 = wrap([], "2026-11-06T16:41", rv, extra=ax)
+atexts += [b19.stdout, b19.stderr]
+f19 = (b19.returncode == 0 and os.path.exists(os.path.join(rv, "2026-11-06.md")) and AFX.lines(afd, "claude_calls")
+       == [no19] and "token fetch failed, using stored login" in read(os.path.join(TMP, "log"))
+       and read_ledger().splitlines()[-1].split(" ", 1)[1].startswith("PRODUCED"))
+leak19 = AFX.leaks([TMP], atexts)
+ck("N19", g19 and f19 and not leak19, "token -> the session's claude, PRODUCED (%s); a failed fetch is the stored "
+   "login, still PRODUCED (%s); no leak (%s)" % (g19, f19, leak19[:3] or "none"))
+# N20: no helper in the tree
+nh = os.path.join(TMP, "nohelper")
+os.makedirs(os.path.join(nh, "tools"))
+for f in ("nightly_review.sh", "review_kit.py", "nightly_review.prompt"):
+    shutil.copy(os.path.join(TOOLS, f), os.path.join(nh, "tools", f))
+for f in ("market_calendar.py", "ettime.py"):
+    shutil.copy(os.path.join(ROOT, f), nh)
+reset(os.path.join(rv, "2026-11-06.md"))
+AFX.reset(afd, "claude_calls")
+AFX.set_mode(afd, "ok")
+_w20 = WRAP
+WRAP = os.path.join(nh, "tools", "nightly_review.sh")
+c20 = wrap([], "2026-11-06T16:41", rv, extra=ax)
+WRAP = _w20
+n20 = (c20.returncode == 0 and os.path.exists(os.path.join(rv, "2026-11-06.md")) and AFX.lines(afd, "claude_calls")
+       == [no19] and "helper missing" in read(os.path.join(TMP, "log")))
+ck("N20", n20, "a tree without tools/claude_auth.sh runs the session on the stored login and PRODUCES (rc %d)"
+   % c20.returncode)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print()

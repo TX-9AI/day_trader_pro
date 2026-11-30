@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_saturday_brief.py  v2.8
+day_trader_pro/tests/check_saturday_brief.py  v2.9
+v2.9  2026-11-30  dtp r590 / AUTH.1 (the claude.ai sign-in expires 12-03..12-06; the operator stored a one-year OAuth token
+      in SSM /otv/control/claude_oauth_token). NEW S50: --smoke with a stub aws (CLAUDE_AUTH_AWS) prints
+      "smoke: auth=oauth_token" and the stub claude gets the token; --canary's ledger line reads "CANARY pass
+      auth=oauth_token"; with the fetch failing the canary still passes as "CANARY pass auth=stored_login", the log says
+      "token fetch failed, using stored login" and claude gets no token. NEW S51: the brief itself (a stub claude writing
+      the brief) runs with the token, PRODUCED; the token is in no file the wrapper wrote (log, ledger, brief, smoke
+      file) and in no stdout. Fakes from tests/claude_auth_fx.py; no check reads SSM. BORN RED on bc650c1 at S50 S51.
 v2.8  2026-11-29  dtp r588 (R4 of the Saturday brief 2026-11-28; the operator, 2026-11-28: "The Sunday work list &
       briefing recommendations are a yes"). Spec v3.5: the QQQ cash date is Mon 2026-11-30, the watch list's three
       boxes are retired. S22, S22b and S29 anchor 4.3 as "THE QQQ CASH-TEST READINESS CHECKLIST" (prompt) and "The QQQ
@@ -1257,6 +1264,65 @@ ck("S49", bool(_body49) and not _stale49
    and "**v3.5 ·" in spec and spec.startswith("# THE SATURDAY BRIEF — spec v3.5"),
    "the QQQ cash date is Mon 2026-11-30 in the prompt and the spec's body (stale: %s), 4.2's window kept, the watch "
    "list's NVDA/AMD/META retired 2026-11-27 with forward n 1 / 1 / 3 (prompt %r)" % (_stale49, _w49p[:60]))
+
+# ------------------------------------------------------------------------ S50 / S51 (v2.9, AUTH.1)
+# DRIVEN: the OAuth token reaches the claude child of --smoke, --canary and the brief; a failed fetch is the stored
+# login and the canary says which. A stub aws (CLAUDE_AUTH_AWS) and a stub claude; scratch log, ledger, smoke file and
+# failure marker, so neither the live ledger nor ~/SATURDAY_BRIEF_FAILED.txt is ever touched.
+sys.path.insert(0, HERE)
+import claude_auth_fx as _AFX  # noqa: E402
+_a = tempfile.mkdtemp(prefix="chk_satbrief_auth_")
+_afd = os.path.join(_a, "fx")
+_AF = _AFX.fakes(_afd)
+_aenv = dict(os.environ, SATURDAY_BRIEF_LOG=os.path.join(_a, "log"), SATURDAY_BRIEF_LEDGER=os.path.join(_a, "ledger"),
+             SATURDAY_BRIEF_MARKER=os.path.join(_a, "inflight"), SATURDAY_BRIEF_CLAUDE=_AF["claude"],
+             CLAUDE_AUTH_AWS=_AF["aws"], SATURDAY_BRIEF_SMOKE_OUT=os.path.join(_a, "smoke.md"),
+             SATURDAY_BRIEF_FAILED_FLAG=os.path.join(_a, "FAILED.txt"), SATURDAY_BRIEF_WEEKLY=os.path.join(_a, "weekly"),
+             SATURDAY_BRIEF_OUT=os.path.join(_a, "weekly", "saturday_AUTH.md"))
+_aenv.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+_atexts = []
+def _arun(*args):
+    r = subprocess.run(["bash", SH] + list(args), capture_output=True, text=True, timeout=120, env=_aenv)
+    _atexts.extend([r.stdout, r.stderr])
+    return r
+def _aread(n):
+    p = os.path.join(_a, n)
+    return open(p).read() if os.path.exists(p) else ""
+_yes = "SET=yes SHA=" + _AFX.sha12(_AFX.TOKEN)
+_no = "SET=no SHA=" + _AFX.sha12("")
+# 🔴 a wrapper that does not take SATURDAY_BRIEF_SMOKE_OUT / SATURDAY_BRIEF_FAILED_FLAG (bc650c1) would have the stub
+# write the REAL ~/saturday_brief_smoke.md (measured once in this build): such a wrapper is not driven, it is red
+_safe50 = all(('"${%s:-' % _v) in open(SH, encoding="utf-8").read()
+              for _v in ("SATURDAY_BRIEF_SMOKE_OUT", "SATURDAY_BRIEF_FAILED_FLAG"))
+_r50a = _arun("--smoke") if _safe50 else subprocess.CompletedProcess([], 1, "", "")
+_c50a = _AFX.lines(_afd, "claude_calls")
+_smoke_ok = (_r50a.returncode == 0 and "smoke: auth=oauth_token" in _r50a.stdout and _c50a == [_yes]
+             and "SMOKE OK" in _aread("smoke.md"))
+_AFX.reset(_afd, "claude_calls")
+_r50b = _arun("--canary") if _safe50 else subprocess.CompletedProcess([], 1, "", "")
+_led = _aread("ledger").splitlines()
+_can_ok = _r50b.returncode == 0 and _led[-1:] and _led[-1].endswith(" CANARY pass auth=oauth_token") \
+    and _AFX.lines(_afd, "claude_calls") == [_yes]
+_AFX.reset(_afd, "claude_calls")
+_AFX.set_mode(_afd, "fail")
+_r50c = _arun("--canary") if _safe50 else subprocess.CompletedProcess([], 1, "", "")
+_led = _aread("ledger").splitlines()
+_fb_ok = (_r50c.returncode == 0 and _led[-1:] and _led[-1].endswith(" CANARY pass auth=stored_login")
+          and "token fetch failed, using stored login" in _aread("log") and _AFX.lines(_afd, "claude_calls") == [_no]
+          and not os.path.exists(os.path.join(_a, "FAILED.txt")))
+ck("S50", _smoke_ok and _can_ok and _fb_ok,
+   "--smoke reports auth=oauth_token and its claude gets the token (%s); the canary's ledger names it (%s); a failed "
+   "fetch still passes as CANARY pass auth=stored_login with no token (%s)" % (_smoke_ok, _can_ok, _fb_ok))
+_AFX.set_mode(_afd, "ok")
+_AFX.reset(_afd, "claude_calls")
+_r51 = _arun()
+_led = _aread("ledger")
+_b51 = (_r51.returncode == 0 and "PRODUCED fallback" in _led and _AFX.lines(_afd, "claude_calls") == [_yes]
+        and "claude auth: auth=oauth_token" in _aread("log"))
+_leak51 = _AFX.leaks([_a], _atexts)
+ck("S51", _b51 and not _leak51, "the brief runs with the token (%s, rc %d) and the token is in no file the wrapper "
+   "wrote and no output (%s)" % (_b51, _r51.returncode, _leak51[:3] or "none"))
+shutil.rmtree(_a, ignore_errors=True)
 
 print()
 if FAILS:

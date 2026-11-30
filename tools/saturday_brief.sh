@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# day_trader_pro/tools/saturday_brief.sh — v2.3
+# day_trader_pro/tools/saturday_brief.sh — v2.4
+# v2.4 (2026-11-30) — dtp r590 / AUTH.1. Every claude start (the brief, --smoke and so the --canary) goes through
+#   tools/claude_auth.sh: the long-lived OAuth token is fetched from SSM at run time into CLAUDE_CODE_OAUTH_TOKEN for the
+#   claude child only (the claude.ai sign-in expires 12-03..12-06); a failed fetch logs "token fetch failed, using
+#   stored login" and runs as before. --smoke prints auth=oauth_token|stored_login and the canary's ledger line carries
+#   it, so Wednesday's canary proves which login the chain used. The value is never written anywhere. The smoke file
+#   and the failure marker take SATURDAY_BRIEF_SMOKE_OUT / SATURDAY_BRIEF_FAILED_FLAG (defaults unchanged) so a gate
+#   never writes the real ones.
 # v2.3 (2026-11-22) — dtp r572 / SD.3. The run parameters also name the week's WEEKNIGHT study runs (NIGHTLY: every
 #   <WORK>/study_dispatch_nightly_<date> folder present, or "none"), which 2B collects beside Friday's. Labels only.
 # v2.2 (2026-11-21) — dtp r570 / SAT.10 (the operator's new layout, 2026-11-21: "1) Trading- ... 2) Our edge- ...
@@ -265,6 +272,11 @@ TOOLS="Bash,Read,Glob,Grep,Write,Edit,TodoWrite"
 # the network hiccups, which is a gate that fails for a reason unrelated to
 # the thing it checks. The default is unchanged for every real invocation.
 CLAUDE_BIN="${SATURDAY_BRIEF_CLAUDE:-claude}"
+# v2.4 (AUTH.1): the OAuth token helper. A missing helper is the stored login, never a failed job.
+. "$(dirname "$(readlink -f "$0")")/claude_auth.sh" 2>/dev/null || {
+  claude_auth_prepare() { CLAUDE_AUTH_SOURCE=stored_login; echo "$(date -u +%FT%TZ) claude auth: helper missing, token fetch failed, using stored login (auth=stored_login)" >> "${2:-/dev/null}"; }
+  claude_auth_run() { "$@"; }; claude_auth_forget() { :; }; }
+FAILED_FLAG="${SATURDAY_BRIEF_FAILED_FLAG:-/home/ubuntu/SATURDAY_BRIEF_FAILED.txt}"
 
 # ── 🔴 --continue IS FORBIDDEN HERE, AND THIS IS MEASURED ──────────────────
 # `claude -p --continue` does NOT fork a new conversation. It APPENDS TO THE
@@ -316,7 +328,7 @@ if [ "${1:-}" = "--watchdog" ]; then
   echo "$(date -u +%FT%TZ) WATCHDOG FAILED brief missing after retry" >> "$LEDGER"
   # A marker the operator trips over, since nothing here may page him (§17).
   printf 'SATURDAY BRIEF DID NOT RUN on %s — see %s\n' "$STAMP" "$LEDGER" \
-    > /home/ubuntu/SATURDAY_BRIEF_FAILED.txt
+    > "$FAILED_FLAG"
   exit 1
 fi
 
@@ -343,32 +355,38 @@ fi
 # rejected. Discovering that at 08:00 Saturday is discovering it too late, so
 # this runs a --smoke midweek and records the verdict in the ledger.
 if [ "${1:-}" = "--canary" ]; then
-  if bash "$0" --smoke >> "$LOG" 2>&1; then
-    echo "$(date -u +%FT%TZ) CANARY pass" >> "$LEDGER"; echo "  canary: pass"; exit 0
+  # v2.4: the smoke's own auth=... line names the login it used; the ledger line carries it (never the value)
+  _smk="$(bash "$0" --smoke 2>&1)"; _smrc=$?
+  printf '%s\n' "$_smk" >> "$LOG"
+  _auth="$(printf '%s\n' "$_smk" | grep -o 'auth=[a-z_]*' | tail -1)"; _auth="${_auth:-auth=unknown}"
+  if [ "$_smrc" = 0 ]; then
+    echo "$(date -u +%FT%TZ) CANARY pass $_auth" >> "$LEDGER"; echo "  canary: pass ($_auth)"; exit 0
   fi
-  echo "$(date -u +%FT%TZ) CANARY FAIL the brief chain is broken" >> "$LEDGER"
+  echo "$(date -u +%FT%TZ) CANARY FAIL the brief chain is broken $_auth" >> "$LEDGER"
   printf 'SATURDAY BRIEF CANARY FAILED %s — the chain is broken; see %s\n' \
-    "$(date -u +%FT%TZ)" "$LEDGER" > /home/ubuntu/SATURDAY_BRIEF_FAILED.txt
-  echo "  🔴 canary: FAIL"; exit 1
+    "$(date -u +%FT%TZ)" "$LEDGER" > "$FAILED_FLAG"
+  echo "  🔴 canary: FAIL ($_auth)"; exit 1
 fi
 
 if [ "${1:-}" = "--smoke" ]; then
-  SMOKE_OUT="/home/ubuntu/saturday_brief_smoke.md"
+  SMOKE_OUT="${SATURDAY_BRIEF_SMOKE_OUT:-/home/ubuntu/saturday_brief_smoke.md}"
   rm -f "$SMOKE_OUT"
   echo "  smoke: invoking the real claude with tools [$TOOLS]"
   cd "$ANCHOR" || { echo "  cannot cd $ANCHOR"; exit 1; }
-  "$CLAUDE_BIN" -p $ISOLATE "Run exactly one shell command: git -C $OTV5 rev-parse --short HEAD
+  claude_auth_prepare "$CLAUDE_BIN" "$LOG"
+  echo "  smoke: auth=$CLAUDE_AUTH_SOURCE"
+  claude_auth_run "$CLAUDE_BIN" -p $ISOLATE "Run exactly one shell command: git -C $OTV5 rev-parse --short HEAD
 Then write a file to exactly this path: $SMOKE_OUT
 containing one line: SMOKE OK <that sha> <today's date>
 Do nothing else. Do not commit, push, or deploy."     --allowedTools "$TOOLS" >> "$LOG" 2>&1
-  rc=$?
+  rc=$?; claude_auth_forget
   if [ -f "$SMOKE_OUT" ]; then
     echo "  ✅ SMOKE PASS — $(cat "$SMOKE_OUT")"
     echo "     claude reachable on a stripped PATH, tool list accepted,"
-    echo "     a Bash tool executed, and the file landed at the wrapper's path."
+    echo "     a Bash tool executed, and the file landed at the wrapper's path (auth=$CLAUDE_AUTH_SOURCE)."
     exit 0
   fi
-  echo "  🔴 SMOKE FAIL (claude rc=$rc) — no file at $SMOKE_OUT; see $LOG"
+  echo "  🔴 SMOKE FAIL (claude rc=$rc, auth=$CLAUDE_AUTH_SOURCE) — no file at $SMOKE_OUT; see $LOG"
   exit 1
 fi
 
@@ -381,6 +399,7 @@ if [ "${1:-}" = "--dry" ]; then
   echo "  prior_work: $PRIOR_WORK"
   echo "  trees:  $TREES"
   echo "  budget: ${BUDGET_S}s (deadline $DEADLINE_ET ET)"
+  echo "  auth:   the OAuth token from SSM at run time, else the stored login (not fetched by --dry)"
   [ -f "$PROMPT_FILE" ] && echo "  prompt file present ($(wc -l < "$PROMPT_FILE") lines)" \
                         || echo "  ⚠️ PROMPT FILE MISSING"
   exit 0
@@ -439,7 +458,8 @@ else _fri="NO state.json: Friday's run did not happen (2B FALLBACK 1)"; fi
 # v2.3 (SD.3): the week's weeknight runs, Monday to Thursday night, each in its own folder of this WORK
 _nightly="$(ls -d "$WORK"/study_dispatch_nightly_20??-??-?? 2>/dev/null | tr '\n' ' ')"
 [ -n "$_nightly" ] || _nightly="none this week"
-timeout "$BUDGET_S" "$CLAUDE_BIN" -p $ISOLATE "$(cat "$PROMPT_FILE")
+claude_auth_prepare "$CLAUDE_BIN" "$LOG"
+claude_auth_run timeout "$BUDGET_S" "$CLAUDE_BIN" -p $ISOLATE "$(cat "$PROMPT_FILE")
 
 RUN PARAMETERS (from the wrapper; use them exactly):
   BRIEF   write the finished brief to exactly this path: $OUT
@@ -452,6 +472,7 @@ RUN PARAMETERS (from the wrapper; use them exactly):
   DEADLINE    you are stopped at $_deadline_hm ET; have the file written well before it" \
   --allowedTools "$TOOLS" >> "$LOG" 2>&1
 rc=$?
+claude_auth_forget
 
 rm -f "$MARKER"
 # SAT.8: the safety net. Only boxes claimed by study_dispatch; a no-op when the session cleaned up itself.

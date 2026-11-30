@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_daily_recap.py  v1.11
+day_trader_pro/tests/check_daily_recap.py  v1.12
+v1.12 2026-11-30  dtp r590 / AUTH.1 (daily_recap.sh v1.5) — the session starts with the long-lived OAuth token
+      (tools/claude_auth.sh; the claude.ai sign-in expires 12-03..12-06). NEW (BORN RED on bc650c1):
+  R38 a recap with a stub aws (CLAUDE_AUTH_AWS): the session's claude gets the token, the notice post (another child)
+      does not, the log says auth=oauth_token, PRODUCED
+  R39 the fetch failing: the recap is still PRODUCED, the log says "token fetch failed, using stored login", the
+      session's claude gets no token; across R38-R39 the token is in no file the wrapper wrote and no output
+      (fakes from tests/claude_auth_fx.py; no check reads SSM)
 v1.11 2026-11-29  dtp r588 / R1 of the Saturday brief 2026-11-28 (daily_recap v1.9). The operator, 2026-11-28: "The
       Sunday work list & briefing recommendations are a yes". NEW (BORN RED on f334cfe):
   R37 a dotted queue id resolves: lead_study_dirs("WS.14_20261123") is that one folder beside WS.14_20261120 and
@@ -1474,6 +1481,40 @@ try:
 except Exception as e:                                   # noqa: BLE001
     _ok37, _m37 = False, "%s: %s" % (type(e).__name__, e)
 ck("R37", _ok37, _m37)
+
+# ── R38 / R39 (v1.12, AUTH.1) ───────────────────────────────────────────────────────────────────────────────────
+sys.path.insert(0, HERE)
+import claude_auth_fx as AFX  # noqa: E402
+AFD = os.path.join(TMP, "authfx")
+AF = AFX.fakes(AFD)
+_atx = []
+_y38 = "SET=yes SHA=" + AFX.sha12(AFX.TOKEN)
+_n38 = "SET=no SHA=" + AFX.sha12("")
+_ax = {"DAILY_RECAP_CLAUDE": AF["claude"], "FAKE_AUTH_INNER": FAKE_CLAUDE, "CLAUDE_AUTH_AWS": AF["aws"],
+       "DAILY_RECAP_POST": AF["probe"]}
+os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+fresh()
+write(os.path.join(REV, "2026-11-23.md"), "# review\n")
+_r38 = wrap([], "2026-11-23T17:00", _ax)
+_atx += [_r38.stdout, _r38.stderr]
+_lg38 = read(LOG) if os.path.exists(LOG) else ""
+_ok38 = (_r38.returncode == 0 and "PRODUCED day=2026-11-23" in ledger() and AFX.lines(AFD, "claude_calls") == [_y38]
+         and AFX.lines(AFD, "probe_calls") == ["SET=no"] and "claude auth: auth=oauth_token" in _lg38)
+_leak38 = AFX.leaks([TMP], _atx)
+ck("R38", _ok38 and not _leak38, "the session's claude alone gets the token (claude %s, post %s), PRODUCED; no leak (%s)"
+   % (AFX.lines(AFD, "claude_calls"), AFX.lines(AFD, "probe_calls"), _leak38[:3] or "none"))
+AFX.reset(AFD, "claude_calls", "probe_calls")
+AFX.set_mode(AFD, "fail")
+fresh()
+write(os.path.join(REV, "2026-11-23.md"), "# review\n")
+_r39 = wrap([], "2026-11-23T17:00", _ax)
+_atx += [_r39.stdout, _r39.stderr]
+_lg39 = read(LOG) if os.path.exists(LOG) else ""
+_leak39 = AFX.leaks([TMP], _atx)
+_ok39 = (_r39.returncode == 0 and "PRODUCED day=2026-11-23" in ledger() and AFX.lines(AFD, "claude_calls") == [_n38]
+         and "token fetch failed, using stored login" in _lg39 and not _leak39)
+ck("R39", _ok39, "a failed fetch is the stored login and the recap is still PRODUCED (rc %d, claude %s); no leak (%s)"
+   % (_r39.returncode, AFX.lines(AFD, "claude_calls"), _leak39[:3] or "none"))
 
 shutil.rmtree(TMP, ignore_errors=True)
 print()
