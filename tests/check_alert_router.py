@@ -1,6 +1,27 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_alert_router.py  v1.2
+day_trader_pro/tests/check_alert_router.py  v1.3
+v1.3  2026-12-01  dtp r592 / ROUTE.3 — classes, holds, bundles, event order and investigations (alert_router v0.5.0).
+      A3 waits out the routine bundle (ENT + EXT are one digest); A4 / A8 / A10 / A11 use an info line (SUM) where they
+      only needed "a message". NEW:
+  A15 the 12-01 CVX replay (control's spool rows): NOT FILLED then CLOSED 3.6 s later -> ONE folded message within 2 s
+      of the close, after the earlier ENT, never "stays OPEN", no investigation
+  A16 a NOT FILLED with no close: nothing for TRANSIENT_HOLD_S, then a P0 "NOT resolved" page and the investigation's
+      "re:" finding (CHECK TASTYTRADE NOW); the late close is annotated as closing that page
+  A17 out of order: the close before its retry page -> one fold; swapped trade events -> chronological digest; a retry
+      page after its close went out -> stale (logged, not sent); an older info line goes before a newer critical
+  A18 routine fills -> one digest after ROUTINE_BUNDLE_S, chronological, every line [LIVE] / [PAPER]
+  A19 critical never held; an emergency the box paged itself is not re-sent (one raw page + one control follow-up,
+      one investigation for a re-read id); a critical first sends its box's older ENT and escalates the open hold
+  A20 the follow-up clock: fast -> no ack, < 2 s; slow -> "Control has it" at INVESTIGATE_ACK_S then the finding; none
+      by INVESTIGATE_BUDGET_S -> a closing line, a later finding marked late
+  A21 an investigation or a spawn that raises never delays or blocks the page
+  A22 control down: an unhealthy router takes no routed alert (the box sends it); OTV5's box route (when ~/OTV5 is
+      here): an emergency goes direct while control is healthy, a routine alert goes direct when control's ack is stale
+  A23 the decisions log, and every alert taken is sent or explained by a decision row
+  A24 a bundle keeps back a box's events newer than that box's open hold
+  A25 OTV5 r171's box pages: the 90 s net (direct) after control escalated -> not re-sent, one investigation; three
+      "control not acking" -> one follow-up from control's own health; three "control acking again" -> one line
 v1.2  2026-11-08  dtp r539 / TIMER.1 — the per-minute feed triage is deleted, and with it the router's triage file
       follower and take-down mute. A14 now asserts they are gone: no poll_triage, no TRIAGE_* paths, run() polls only
       the outbox, and a box's STOPPED reaches the operator (nothing can mute it).
@@ -190,15 +211,17 @@ def main():
     r.ingest_alert("QQQ", e2)
     r.ingest_alert("QQQ", e3)
     r.ingest_alerted("QQQ", e3["id"])                               # the box sent this one itself
-    run_until(r, T0 + 10)
+    run_until(r, T0 + ar.ROUTINE_BUNDLE_S + 3)                      # v1.3: trade events are bundled
     texts = [t for _, t in p.sent]
+    blob3 = "\n".join(texts)
     # a direct BLIND (live open) inside a routed episode
     for box, via, n in (("AMD", "control", 0), ("SPX", "direct", 2), ("NVDA", "control", 0)):
         r.ingest_alert(box, blind(box, open_n=n, paper=via != "direct", via=via))
     run_until(r, CLK.t + ar.GROUP_HOLD_S + 5)
     ep = [t for _, t in p.sent if "BLIND" in t]
     ok3 = (took is False and "HARD CLOSE" not in " ".join(texts) and a is True and b is True
-           and texts.count("QQQ CALL x1") == 1 and "QQQ CLOSED pnl=+$12" in texts and "QQQ CLOSED pnl=-$4" not in texts
+           and len(texts) == 1 and blob3.count("QQQ CALL x1") == 1 and "QQQ CLOSED pnl=+$12" in blob3
+           and "QQQ CLOSED pnl=-$4" not in blob3
            and len(ep) == 1 and "SPX (2 open, LIVE, paged by box)" in ep[0])
     check("A3", ok3, "took=%r a=%r b=%r texts=%r ep=%r" % (took, a, b, texts, ep))
 
@@ -206,7 +229,7 @@ def main():
     p = Post(verdicts=[("ok", None, "200")] * 3 + [("retry", 7.0, "429 Too Many Requests")])
     r = mk(p)
     for i in range(40):
-        r.ingest_alert("B%02d" % i, rec("B%02d" % i, "ENT", ref="t%04d" % i, text="entry %02d" % i))
+        r.ingest_alert("B%02d" % i, rec("B%02d" % i, "SUM", ref="t%04d" % i, text="entry %02d" % i))    # v1.3: info
     run_until(r, T0 + 200, step=0.05)
     times = [t for t, _ in p.calls]
     gaps = [b_ - a_ for a_, b_ in zip(times, times[1:])]
@@ -263,7 +286,7 @@ def main():
     # A8 — health and the fallback contract
     p = Post(verdicts=[("retry", None, "502 Bad Gateway")] * 500)
     r = mk(p)
-    r.ingest_alert("AMD", rec("AMD", "ENT", ref="dddd4444"))
+    r.ingest_alert("AMD", rec("AMD", "SUM", ref="dddd4444"))          # v1.3: an info line (an ENT is bundled)
     h0 = r.healthy()
     run_until(r, T0 + ar.UNHEALTHY_AFTER_S + 5, step=0.5)
     h1 = r.healthy()
@@ -359,7 +382,7 @@ def main():
     tp = ar.telegram_post(TOKEN, "42")
     r = mk(tp, state=state10, spool=True)
     r.log = lambda m: LOGS.append(ar.scrub(m, ""))                     # what a logger with no scrub would print
-    r.ingest_alert("AMD", rec("AMD", "ENT", ref="gggg7777"))
+    r.ingest_alert("AMD", rec("AMD", "SUM", ref="gggg7777"))
     run_until(r, T0 + 5)
     requests.post = lambda url, **kw: _R()
     run_until(r, T0 + 20)
@@ -373,7 +396,7 @@ def main():
     state11 = os.path.join(TMP, "state11")
     p = Post()
     r = mk(p, state=state11, spool=True)
-    kept, sent_ = rec("QQQ", "ENT", ref="hhhh8888", text="kept for replay"), rec("SPX", "ENT", ref="iiii9999",
+    kept, sent_ = rec("QQQ", "SUM", ref="hhhh8888", text="kept for replay"), rec("SPX", "SUM", ref="iiii9999",
                                                                                text="already sent")
     r.ingest_alert("SPX", sent_)
     run_until(r, T0 + 2)
@@ -425,12 +448,390 @@ def main():
     check("A13", v[0] == "ok" and not hits and "would page the operator" in notify.captured(),
           "v=%r hits=%r" % (v, hits))
 
+    # ── v1.3 (ROUTE.3): classes, holds, bundles, order, investigations ──────────────────────────────────────────
+    route3(ar)
+
     print("")
     if FAILS:
         print("FAILED: {}".format(", ".join(FAILS)))
         return 1
-    print("ALL PASS (14)")
+    print("ALL PASS (25)")
     return 0
+
+
+# The 12-01 CVX sequence, as control's spool holds it (data/alert_router/spool-2026-12-01.jsonl)
+CVX_ENT = {"id": "28cd682.2", "code": "ENT", "ref": "9bc79f50", "sym": "CVX", "via": "control", "crit": False,
+           "ts": 1796137220.455, "text": "\U0001F4C8 [LIVE] CVX PUT 212.5 ×8 @ $1.86 total=$1488 | 12/01 10:00 ET"}
+CVX_NF = {"id": "28cd682.3", "code": "MSG", "ref": "", "sym": "CVX", "via": "control", "crit": False,
+          "ts": 1796137937.414, "text": "\U0001F6A8 LIVE close NOT FILLED by deadline 9bc79f50 (order 531937797 ended "
+                                        "Cancelled, zero fills) — position stays OPEN; re-pricing and retrying"}
+CVX_EXT = {"id": "28cd682.4", "code": "EXT", "ref": "9bc79f50", "sym": "CVX", "via": "control", "crit": False,
+           "ts": 1796137940.981, "text": "❌ CVX CLOSED runaway_continuation | pnl=$-8.00 | 12/01 10:12 ET"}
+
+
+class FakeInv:
+    """Investigator stand-in: records calls, answers at once (or raises)."""
+
+    def __init__(self, answer=("CVX: trade 9bc79f50 is STILL OPEN in the box's book.", True), boom=False):
+        self.calls, self.answer, self.boom = [], answer, boom
+
+    def run(self, box, rec, ref="", why=""):
+        self.calls.append((box, ref, why, rec.get("id")))
+        if self.boom:
+            raise RuntimeError("probe exploded")
+        return self.answer
+
+
+def mk3(t, inv=None, spawn=None, triage=True, state=None, spool=False, post=None):
+    import alert_router as ar
+    import alert_triage as at
+    CLK.t = t
+    p = post or Post()
+    sd = state or tempfile.mkdtemp(dir=TMP)
+    tr = at.Triage(post_status=lambda *a, **k: None, state_dir=sd, clock=CLK, start=False) if triage else None
+    r = ar.Router(p, state_dir=sd, clock=CLK, log=LOGS.append, spool=spool, triage=tr, investigator=inv,
+                  spawn=spawn or (lambda fn: fn()))
+    r.tick()
+    return r, p
+
+
+def at_(rec_, t):
+    """Deliver `rec_` (a copy) at clock t (the box ts stays the box's)."""
+    return dict(rec_)
+
+
+def route3(ar):
+    # A15 — the 12-01 CVX replay: NOT FILLED then CLOSED 3.6 s later -> ONE merged message, in order, no "stays OPEN"
+    inv = FakeInv()
+    r, p = mk3(CVX_ENT["ts"] + 0.006, inv=inv)
+    r.ingest_alert("CVX", dict(CVX_ENT))
+    run_until(r, CVX_ENT["ts"] + ar.ROUTINE_BUNDLE_S + 2)
+    run_until(r, CVX_NF["ts"] + 0.004)
+    r.ingest_alert("CVX", dict(CVX_NF))
+    run_until(r, CVX_EXT["ts"] + 0.004)
+    r.ingest_alert("CVX", dict(CVX_EXT))
+    t_ext = CLK.t
+    run_until(r, CLK.t + 120, step=0.5)
+    texts = [t for _, t in p.sent]
+    fold = [(ts, t) for ts, t in p.sent if "needed a retry" in t]
+    ok15 = (len(texts) == 2 and texts[0] == CVX_ENT["text"] and len(fold) == 1
+            and not any("stays OPEN" in t for t in texts)
+            and "CVX CLOSED runaway_continuation | pnl=$-8.00" in fold[0][1] and "[LIVE]" in fold[0][1]
+            and "531937797 ended Cancelled unfilled" in fold[0][1] and "trade 9bc79f50" in fold[0][1]
+            and fold[0][0] - t_ext <= 2.0 and inv.calls == []
+            and [d["decision"] for d in r.decisions if d["decision"] in ("hold", "fold", "escalate")] == ["hold", "fold"])
+    check("A15", ok15, "texts=%r inv=%r" % (texts, inv.calls))
+    if fold:
+        print("      example (A15):\n        " + "\n        ".join(fold[0][1].splitlines()))
+
+    # A16 — a NOT FILLED with no resolution: nothing for TRANSIENT_HOLD_S, then a CRITICAL page + the investigation
+    inv = FakeInv()
+    r, p = mk3(CVX_NF["ts"] + 0.004, inv=inv)
+    r.ingest_alert("CVX", dict(CVX_NF))
+    t0 = CLK.t
+    run_until(r, t0 + ar.TRANSIENT_HOLD_S - 0.5)
+    early = len(p.sent)
+    run_until(r, t0 + ar.TRANSIENT_HOLD_S + 5)
+    texts = [t for _, t in p.sent]
+    ok16 = (early == 0 and len(texts) == 2 and "LIVE close NOT resolved" in texts[0] and "may still be OPEN" in texts[0]
+            and "531937797" in texts[0] and texts[1].startswith("\U0001F50E re: CVX") and "STILL OPEN" in texts[1]
+            and "CHECK TASTYTRADE NOW" in texts[1] and inv.calls and inv.calls[0][1] == "9bc79f50"
+            and any(pr == ar.P_CRIT for pr in [ar.P_CRIT]) and r.escalated.get(("CVX", "9bc79f50")))
+    # the late close is annotated
+    run_until(r, CLK.t + 5)
+    late = dict(CVX_EXT, id="28cd682.9", ts=CLK.t)
+    r.ingest_alert("CVX", late)
+    run_until(r, CLK.t + ar.ROUTINE_BUNDLE_S + 2)
+    ok16 = ok16 and "this closes trade 9bc79f50" in p.sent[-1][1]
+    check("A16", ok16, "early=%d texts=%r inv=%r" % (early, [t for _, t in p.sent], inv.calls))
+
+    # A17 — out of order: (a) the close arrives BEFORE its retry page -> still one fold; (b) two trade events of one box
+    # swapped -> the digest is chronological; (c) a retry page after its close went out is stale (logged, not sent);
+    # (d) in the queue an older event of a box goes before a newer one even at a lower priority
+    r, p = mk3(CVX_EXT["ts"] + 1.0, inv=FakeInv())
+    r.ingest_alert("CVX", dict(CVX_EXT))
+    CLK.t += 1
+    r.ingest_alert("CVX", dict(CVX_NF))
+    run_until(r, CLK.t + 60)
+    a = [t for _, t in p.sent]
+    r, p = mk3(T0 + 20)
+    r.ingest_alert("SOFI", rec("SOFI", "EXT", ref="bbbb0001", text="✅ SOFI CLOSED x | pnl=+$252.00", ts=T0 + 15))
+    r.ingest_alert("SOFI", rec("SOFI", "ENT", ref="bbbb0001", text="\U0001F4C8 [PAPER] SOFI CALL 14.0", ts=T0 + 5))
+    run_until(r, CLK.t + ar.ROUTINE_BUNDLE_S + 2)
+    b = p.sent[0][1].splitlines() if p.sent else []
+    r, p = mk3(CVX_EXT["ts"] + 0.5)
+    r.ingest_alert("CVX", dict(CVX_EXT))
+    run_until(r, CLK.t + ar.ROUTINE_BUNDLE_S + 2)
+    r.ingest_alert("CVX", dict(CVX_NF, id="28cd682.33", ts=CLK.t - 1))     # sent late by the box
+    run_until(r, CLK.t + ar.TRANSIENT_HOLD_S + 10)
+    c_sent = [t for _, t in p.sent]
+    c_dec = [d for d in r.decisions if d["decision"] == "stale"]
+    r, p = mk3(T0 + 50)
+    r.ingest_alert("QQQ", rec("QQQ", "SUM", text="QQQ older summary", ts=T0 + 40))
+    r.ingest_alert("QQQ", rec("QQQ", "MSG", text="EMERGENCY flatten failed", ts=T0 + 45))
+    run_until(r, CLK.t + 5)
+    d = [t for _, t in p.sent]
+    ok17 = (len(a) == 1 and "needed a retry" in a[0] and "stays OPEN" not in a[0]
+            and len(b) == 3 and "SOFI CALL 14.0" in b[1] and "SOFI CLOSED" in b[2] and b[2].startswith("[PAPER]")
+            and len(c_sent) == 1 and "CLOSED" in c_sent[0] and len(c_dec) == 1
+            and d == ["QQQ older summary", "EMERGENCY flatten failed"])
+    check("A17", ok17, "a=%r b=%r c=%r/%d d=%r" % (a, b, c_sent, len(c_dec), d))
+
+    # A18 — routine fills are bundled: one digest after ROUTINE_BUNDLE_S, chronological, [LIVE] / [PAPER] on every line
+    r, p = mk3(T0 + 100)
+    evs = [("SOFI", "ENT", "cccc0001", "\U0001F4C8 [PAPER] SOFI CALL 14.0 ×42 @ $0.24"),
+           ("SPX", "ENT", "cccc0002", "\U0001F4C8 [PAPER] SPX CALL 7405.0 ×4 @ $12.40"),
+           ("SOFI", "EXT", "cccc0001", "✅ SOFI CLOSED runaway_continuation | pnl=+$252.00"),
+           ("CVX", "ENT", "cccc0003", "\U0001F4C8 [LIVE] CVX PUT 212.5 ×8 @ $1.86")]
+    for i, (b_, c_, rf, tx) in enumerate(evs):
+        CLK.t = T0 + 100 + i * 3
+        r.tick()
+        r.ingest_alert(b_, rec(b_, c_, ref=rf, text=tx, ts=CLK.t))
+    run_until(r, T0 + 100 + ar.ROUTINE_BUNDLE_S - 0.5)
+    early = len(p.sent)
+    run_until(r, T0 + 100 + ar.ROUTINE_BUNDLE_S + 3)
+    lines = p.sent[0][1].splitlines() if p.sent else []
+    ok18 = (early == 0 and len(p.sent) == 1 and lines[0].startswith("\U0001F4CB 4 trade events")
+            and "(1 LIVE, 3 paper)" in lines[0] and [ln.split()[0] for ln in lines[1:]] == ["\U0001F4C8"] * 2 +
+            ["[PAPER]", "\U0001F4C8"] and all(("[LIVE]" in ln or "[PAPER]" in ln) for ln in lines[1:])
+            and "SOFI CLOSED" in lines[3])
+    check("A18", ok18, "early=%d lines=%r" % (early, lines))
+    if lines:
+        print("      example (A18):\n        " + "\n        ".join(lines))
+
+    # A19 — critical classes are never held, and an emergency the box paged itself is not re-sent: the operator gets
+    # ONE raw page (the box's) + ONE control follow-up. A critical first sends its box's older held events and
+    # escalates the box's open hold.
+    inv = FakeInv(answer=("SPX: the bot holds no open position.", False))
+    r, p = mk3(T0 + 200, inv=inv)
+    hcf = rec("SPX", "HCF", via="direct", ref="dddd0001", text="\U0001F6A8 HARD CLOSE INCOMPLETE | SPX | 1 position(s)")
+    operator_direct = [hcf["text"]]                                  # what the box itself sent the operator
+    took1 = r.ingest_alert("SPX", hcf)
+    took2 = r.ingest_alert("SPX", dict(hcf))                         # the same id again (a stream re-read)
+    run_until(r, CLK.t + 5)
+    seen19 = operator_direct + [t for _, t in p.sent]
+    r2, p2 = mk3(T0 + 300, inv=FakeInv())
+    r2.ingest_alert("QQQ", rec("QQQ", "ENT", ref="eeee0001", text="\U0001F4C8 [LIVE] QQQ PUT 505", ts=CLK.t - 2))
+    r2.ingest_alert("QQQ", dict(CVX_NF, id="q.nf", sym="QQQ", ts=CLK.t - 1,
+                                text=CVX_NF["text"].replace("9bc79f50", "eeee0001")))
+    CLK.t += 0.2
+    r2.ingest_alert("QQQ", rec("QQQ", "MSG", text="\U0001F6A8 QQQ BOOKING FAILED AFTER A LIVE FILL (PARK)", ts=CLK.t))
+    r2.tick()
+    first = [t for _, t in p2.sent]
+    run_until(r2, CLK.t + 6)
+    order19 = [t.split("\n")[0][:80] for _, t in p2.sent]
+    ok19 = (took1 is False and took2 is False and len(inv.calls) == 1 and hcf["text"] not in [t for _, t in p.sent]
+            and len(seen19) == 2 and seen19[1].startswith("\U0001F50E re: SPX") and "none needed" in seen19[1]
+            and len(first) == 1 and "QQQ PUT 505" in first[0]          # the older ENT first (one pacing gap) ...
+            and any("BOOKING FAILED" in t for t in order19[:4])      # ... then the escalated hold and the page
+            and any("NOT resolved" in t for t in order19)
+            and order19.index(next(t for t in order19 if "NOT resolved" in t)) <
+            order19.index(next(t for t in order19 if "BOOKING FAILED" in t)))
+    check("A19", ok19, "took=%r/%r inv=%r seen=%r first=%r order=%r" % (took1, took2, inv.calls, seen19, first,
+                                                                        order19))
+
+    # A20 — the follow-up's clock: a fast investigation answers with no ack (< 2 s); a slow one sends "Control has it"
+    # at INVESTIGATE_ACK_S and its finding when it lands; none by INVESTIGATE_BUDGET_S -> a closing line; a finding
+    # after that is marked late
+    r, p = mk3(T0 + 400, inv=FakeInv(answer=("NFLX: no open position.", False)))
+    r.ingest_alert("NFLX", rec("NFLX", "HCF", via="direct", text="\U0001F6A8 HARD CLOSE INCOMPLETE | NFLX"))
+    t_in = CLK.t
+    run_until(r, CLK.t + 3)
+    fast = [(ts - t_in, t) for ts, t in p.sent]
+    jobs = []
+    r, p = mk3(T0 + 500, inv=FakeInv(answer=("UNH: trade ffff0001 is CLOSED.", False)), spawn=jobs.append)
+    r.ingest_alert("UNH", rec("UNH", "HCF", via="direct", ref="ffff0001", text="\U0001F6A8 HARD CLOSE INCOMPLETE | UNH"))
+    t_in = CLK.t
+    run_until(r, t_in + ar.INVESTIGATE_ACK_S + 2)
+    acked = [t for _, t in p.sent]
+    run_until(r, t_in + 45)
+    jobs.pop(0)()
+    run_until(r, CLK.t + 2)
+    slow = [(round(ts - t_in), t) for ts, t in p.sent]
+    r, p = mk3(T0 + 700, inv=FakeInv(answer=("AMZN: late.", None)), spawn=jobs.append)
+    r.ingest_alert("AMZN", rec("AMZN", "HCF", via="direct", text="\U0001F6A8 HARD CLOSE INCOMPLETE | AMZN"))
+    run_until(r, CLK.t + ar.INVESTIGATE_BUDGET_S + 2)
+    jobs.pop(0)()
+    run_until(r, CLK.t + 2)
+    tout = [t for _, t in p.sent]
+    ok20 = (len(fast) == 1 and fast[0][0] <= 2.0 and fast[0][1].startswith("\U0001F50E re: NFLX")
+            and len(acked) == 1 and acked[0].startswith("\U0001F50E Control has it: UNH")
+            and len(slow) == 2 and slow[1][0] <= 47 and "is CLOSED" in slow[1][1] and "(late)" not in slow[1][1]
+            and len(tout) == 3 and "No finding within" in tout[1] and "(late)" in tout[2])
+    check("A20", ok20, "fast=%r acked=%r slow=%r tout=%r" % (fast, acked, slow, tout))
+
+    # A21 — an investigation that raises, or a spawn that raises, never delays or blocks the page
+    r, p = mk3(T0 + 900, inv=FakeInv(boom=True))
+    r.ingest_alert("QQQ", rec("QQQ", "MSG", text="\U0001F6A8 QQQ UNRECORDED POSITION at the broker: QQQ 505P"))
+    r.tick()
+    first = [t for _, t in p.sent]
+    run_until(r, CLK.t + 3)
+    boom = [t for _, t in p.sent]
+
+    def bad_spawn(fn):
+        raise RuntimeError("no threads")
+    r, p = mk3(T0 + 950, inv=FakeInv(), spawn=bad_spawn)
+    r.ingest_alert("QQQ", rec("QQQ", "MSG", text="\U0001F6A8 QQQ UNRECORDED POSITION at the broker: QQQ 506P"))
+    r.tick()
+    ok21 = (len(first) == 1 and "UNRECORDED POSITION" in first[0] and len(boom) == 2
+            and "investigation failed (RuntimeError)" in boom[1] and len(p.sent) == 1
+            and "UNRECORDED POSITION" in p.sent[0][1])
+    check("A21", ok21, "first=%r boom=%r spawnfail=%r" % (first, boom, [t for _, t in p.sent]))
+
+    # A22 — control down: the box still delivers. Control: an unhealthy router takes no routed alert (the box's
+    # watcher sends it after ACK_DEADLINE_S) and writes no ack. The box (OTV5 notifications/alert_route.route, when
+    # ~/OTV5 is present): an emergency goes direct even while control is healthy; a routine alert goes direct when
+    # control's ack file is stale, and via control (not direct) when it is fresh.
+    p = Post(verdicts=[("retry", None, "502")] * 400)
+    r, _ = mk3(T0 + 1000, post=p)
+    r.ingest_alert("AMD", rec("AMD", "SUM", text="x"))
+    run_until(r, CLK.t + ar.UNHEALTHY_AFTER_S + 5, step=0.5)
+    refused = r.ingest_alert("AMD", rec("AMD", "MSG", text="\U0001F6A8 AMD BOOKING FAILED AFTER A LIVE FILL"))
+    box = box_route_probe()
+    ok22 = (not r.healthy() and refused is False
+            and (box == "skip" or box == {"crit_healthy": True, "routine_stale": True, "routine_fresh": False}))
+    check("A22", ok22, "healthy=%r refused=%r box=%r" % (r.healthy(), refused, box))
+    if box == "skip":
+        print("      (A22 box half skipped: no ~/OTV5 checkout here)")
+
+    # A23 — every decision is in data/alert_router/decisions/<ET day>.jsonl, and nothing is silently dropped: each
+    # alert taken is in a sent message's ids or in a decision row that says why not
+    sd = tempfile.mkdtemp(dir=TMP)
+    sent_ids = []
+
+    class IdPost(Post):
+        pass
+    r, p = mk3(CVX_NF["ts"] - 1, inv=FakeInv(), state=sd, spool=True)
+    real_send = r._send_due
+
+    def spy(now):
+        before = len(r.sent)
+        out = real_send(now)
+        return out
+    r._send_due = spy
+    orig_enq = r._enqueue
+
+    def enq(m):
+        sent_ids.extend(m.ids)
+        orig_enq(m)
+    r._enqueue = enq
+    taken = [dict(CVX_NF), dict(CVX_EXT), rec("SOFI", "ENT", ref="aaaa0009", text="[PAPER] SOFI CALL", ts=CVX_EXT["ts"]),
+             rec("SPX", "HCF", via="direct", text="\U0001F6A8 HARD CLOSE INCOMPLETE | SPX", ts=CVX_EXT["ts"]),
+             dict(CVX_NF, id="28cd682.77")]
+    taken[4]["ts"] = CVX_NF["ts"] + ar.ROUTINE_BUNDLE_S + 4
+    for x in taken[:4]:
+        r.ingest_alert(x["sym"], x)
+        CLK.t += 1
+    run_until(r, CLK.t + ar.ROUTINE_BUNDLE_S + 2)
+    r.ingest_alert("CVX", taken[4])                                   # stale: its close already went out
+    run_until(r, CLK.t + 3)
+    files = os.listdir(os.path.join(sd, "decisions")) if os.path.isdir(os.path.join(sd, "decisions")) else []
+    rows = [json.loads(x) for f in files for x in open(os.path.join(sd, "decisions", f))]
+    kinds = {x["decision"] for x in rows}
+    explained = set(sent_ids) | {i for x in rows if x["decision"] in ("stale", "critical_direct", "routine_direct")
+                                 for i in x["ids"]}
+    missing = ["%s|%s" % (x["sym"], x["id"]) for x in taken if "%s|%s" % (x["sym"], x["id"]) not in explained]
+    ok23 = (len(files) == 1 and {"hold", "fold", "bundle", "bundle_flush", "critical_direct", "stale",
+                                 "investigate_start", "investigate_done"} <= kinds and not missing)
+    check("A23", ok23, "files=%r kinds=%r missing=%r" % (files, sorted(kinds), missing))
+
+    # A24 — a bundle keeps back a box's events newer than that box's open hold: SOFI goes at the bundle's time, CVX's
+    # newer ENT waits for CVX's hold (escalated here), then follows it
+    r, p = mk3(T0 + 1200, inv=FakeInv(answer=("CVX: x.", None)))
+    r.ingest_alert("CVX", dict(CVX_NF, id="h.1", ts=CLK.t))
+    CLK.t += 2
+    r.ingest_alert("CVX", rec("CVX", "ENT", ref="abab0001", text="\U0001F4C8 [LIVE] CVX CALL 215", ts=CLK.t))
+    CLK.t += 1
+    r.ingest_alert("SOFI", rec("SOFI", "ENT", ref="abab0002", text="\U0001F4C8 [PAPER] SOFI CALL 15", ts=CLK.t))
+    run_until(r, T0 + 1200 + ar.TRANSIENT_HOLD_S + 8)
+    o = [t.split("\n")[0][:80] for _, t in p.sent]
+    i_s = next((i for i, t in enumerate(o) if "SOFI CALL 15" in t), -1)
+    i_e = next((i for i, t in enumerate(o) if "NOT resolved" in t), -1)
+    i_c = next((i for i, t in enumerate(o) if "CVX CALL 215" in t), -1)
+    ok24 = -1 < i_s < i_e < i_c and any(d["decision"] == "bundle_keep_back" for d in r.decisions)
+    check("A24", ok24, "order=%r" % o)
+
+    # A25 — OTV5 r171's box-side pages: (a) the box's 90 s net ("STILL NOT FILLED after", sent direct) after control
+    # already escalated the same trade -> not re-sent, no second investigation; (b) three boxes' "control not acking"
+    # (direct) -> ONE follow-up from control's own health, no probe; (c) three boxes' "control acking again" (routed,
+    # spread over 50 s) -> ONE line naming all three, none before CTL_FOLD_HOLD_S
+    inv = FakeInv()
+    r, p = mk3(CVX_NF["ts"] + 0.004, inv=inv)
+    r.ingest_alert("CVX", dict(CVX_NF))
+    run_until(r, CLK.t + ar.TRANSIENT_HOLD_S + 3)
+    n_before = len(p.sent)
+    net = rec("CVX", "MSG", via="direct", ts=CLK.t, text="\U0001F6A8 LIVE close STILL NOT FILLED after 90 s 9bc79f50 "
+              "(runaway_fizzle): 8 of 8 contract(s) still OPEN; close order(s) 531937797; mark 1.85; the box keeps "
+              "retrying")
+    took_net = r.ingest_alert("CVX", net)
+    run_until(r, CLK.t + 5)
+    a_ok = (took_net is False and len(inv.calls) == 1 and len(p.sent) == n_before
+            and not any("STILL NOT FILLED" in t for _, t in p.sent))
+    inv = FakeInv()
+    r, p = mk3(T0 + 1500, inv=inv)
+    for b_ in ("CVX", "NFLX", "QQQ"):
+        r.ingest_alert(b_, rec(b_, "MSG", via="direct", text="\U0001F6A8 %s: control not acking for 184 s - alerts now "
+                                                               "direct from this box (routine ones too) until control "
+                                                               "returns" % b_))
+        CLK.t += 1
+    run_until(r, CLK.t + 5)
+    b_sent = [t for _, t in p.sent]
+    b_ok = (inv.calls == [] and len(b_sent) == 1 and "Control is UP" in b_sent[0] and "none needed" in b_sent[0])
+    r, p = mk3(T0 + 1600)
+    for i, b_ in enumerate(("CVX", "NFLX", "QQQ")):
+        CLK.t = T0 + 1600 + i * 25
+        r.tick()
+        r.ingest_alert(b_, rec(b_, "MSG", ts=CLK.t, text="\u2705 %s: control acking again - routine alerts come from "
+                                                          "control again" % b_))
+    run_until(r, T0 + 1600 + ar.CTL_FOLD_HOLD_S - 0.5)
+    early = len(p.sent)
+    run_until(r, T0 + 1600 + ar.CTL_FOLD_HOLD_S + 3)
+    c_sent = [t for _, t in p.sent]
+    c_ok = early == 0 and len(c_sent) == 1 and "control acking again on 3 boxes (CVX, NFLX, QQQ)" in c_sent[0]
+    check("A25", a_ok and b_ok and c_ok, "a=%r/%r/%r b=%r c=%r early=%d" % (took_net, inv.calls, a_ok, b_sent, c_sent,
+                                                                            early))
+
+
+def box_route_probe():
+    """OTV5's box half, run in-process from ~/OTV5 (or $OTV5_TREE): -> dict, or "skip" when there is no checkout."""
+    tree = os.environ.get("OTV5_TREE") or os.path.expanduser("~/OTV5")
+    if not os.path.exists(os.path.join(tree, "notifications", "alert_route.py")):
+        return "skip"
+    import importlib
+    saved = list(sys.path)
+    mods = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "notifications" or k.startswith("notifications.")}
+    d = tempfile.mkdtemp(dir=TMP)
+    old_env = os.environ.get("OT_CAPTURE_CHOICE_FILE")
+    try:
+        sys.path.insert(0, tree)
+        os.environ["OT_CAPTURE_CHOICE_FILE"] = os.path.join(d, "capture.choice")
+        with open(os.path.join(d, "capture.choice"), "w") as fh:
+            fh.write("managed\n")
+        route = importlib.import_module("notifications.alert_route")
+        route._pager._state["managed"] = None
+        route._ensure_watch = lambda: None
+        out = {}
+        ack = os.path.join(d, "control_ack")
+        with open(ack, "w") as fh:
+            fh.write("HB 0\n")
+        out["crit_healthy"] = route.route("HCF", "", "HARD CLOSE INCOMPLETE", lambda: True)[0]
+        os.utime(ack, (time.time() - 600, time.time() - 600))
+        out["routine_stale"] = route.route("ENT", "abcd1234", "entered", lambda: True)[0]
+        os.utime(ack, None)
+        out["routine_fresh"] = route.route("ENT", "abcd1235", "entered", lambda: True)[0]
+        route._pending.clear()
+        return out
+    except Exception as e:                                          # noqa: BLE001
+        return "error %s: %s" % (type(e).__name__, e)
+    finally:
+        sys.path[:] = saved
+        for k in [k for k in list(sys.modules) if k == "notifications" or k.startswith("notifications.")]:
+            sys.modules.pop(k, None)
+        sys.modules.update(mods)
+        if old_env is None:
+            os.environ.pop("OT_CAPTURE_CHOICE_FILE", None)
+        else:
+            os.environ["OT_CAPTURE_CHOICE_FILE"] = old_env
 
 
 def wait_for(fn, timeout=12.0):

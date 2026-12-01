@@ -1,6 +1,23 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/alert_triage.py — v1.1
+day_trader_pro/alert_triage.py — v1.2
+v1.2  2026-12-01  dtp r592 / ROUTE.3 — EVERY ALERT HAS A CLASS: CRITICAL, TRANSIENT, ROUTINE OR INFO. The operator,
+      2026-12-01, after CVX 9bc79f50's "LIVE close NOT FILLED .. position stays OPEN; re-pricing and retrying" reached
+      Telegram AFTER the "CVX CLOSED" it was resolved by (3 s later): "I want them triaged, bundled & or
+      investigated"; "the routine ones should come from you & the emergency ones should come to us both at the same".
+      NEW event type TRANSIENT (TRANSIENT_RE, OTV5 65e09a1's exit_engine retry pages word for word: LIVE close NOT
+      FILLED by deadline / UNFILLED at deadline / REJECTED .. retry loop engaged / REFUSED .. re-prices and retries /
+      NO MARK .. retrying each tick / the kept close order could not be read / reply lost .. UNREADABLE; position_
+      manager's "Exit NOT confirmed"): feed "hold" - the router holds it TRANSIENT_HOLD_S for the close of the same
+      trade and folds the two into one message, else escalates it to critical. alert_class() maps every event type to
+      its class (critical / transient / routine / info). CRIT_RE also carries OTV5 r171 (58b0142) alert_route v5.2's
+      three box-side additions word for word: "no longer holds .. NO new close" (exit_engine's lost-gone page, "Check
+      the broker"), "STILL NOT FILLED after" (exit_engine v5.31's 90 s net for a close still open) and "control not
+      acking" (the box's control-down notice); the box sends these direct, control dedups and follows up. Its
+      recovery line "control acking again" (CTL_UP_RE) is info: the router folds the fleet's into one line.
+      trade_ref() reads the 8-character trade id from the record or
+      from the page's words (the retry pages carry no ref field). Nothing else moves; a CRITICAL page is CRITICAL
+      first (a retry page that also names a halt stays critical). Gate tests/check_alert_triage.py v1.2 T18-T19.
 v1.1  2026-11-29  dtp r589 / ROUTE.2 — THE CASH-CRITICAL PAGES OF OTV5 X1 AND THE ORDER GUARD ARE CRITICAL, AND AN
       ADOPTION ON A LIVE BOX IS CRITICAL. Before QQQ's first cash session (Mon 2026-11-30) four box pages that mean money
       at the broker with no plan reached control as ordinary alerts: the three below come as code MSG (OTHER, grouped,
@@ -30,7 +47,8 @@ v1.0  2026-11-08  dtp r540 / ROUTE.1 — CONTROL TRIAGES EACH ALERT AS IT ARRIVE
            (unknown is never flat), at most one action per box per ACTION_COOLDOWN_S, MAX_ACTIONS_PER_BOX_DAY a day,
            and none while the kill-switch file exists. Before acting it posts "working" (the line joins the
            operator's BLIND message), after it "recovered" or a failure line (critical, and `notify` in the inbox).
-        4. SAYS WHAT THE OPERATOR SEES (feed()): "now" (critical words, a box with positions, a failed action),
+        4. SAYS WHAT THE OPERATOR SEES (feed()): "now" (critical words, a box with positions, a failed action), "hold"
+           (v1.2: a retried live close, held for its resolution),
            "group" (the router's normal grouped queue), "digest" (UP / DN inside the scheduled 09:15 wake and the
            close: one message for the whole wave, DIGEST_HOLD_S). Nothing is suppressed: a box's BOT IS BLIND and
            every money-at-risk alert still goes out at once (the box sends those direct itself; the router dedups).
@@ -58,7 +76,7 @@ from datetime import datetime
 
 import config
 
-__version__ = "1.1"
+__version__ = "1.2"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 KILL_FILE = "TRIAGE_OFF"                # in STATE_DIR: present -> classify and write the inbox, act on nothing
@@ -81,7 +99,23 @@ CRIT_RE = re.compile(r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|RECONCILE MI
                      r"LONE SHORT|GO TO TASTYTRADE NOW|"
                      # v1.1 (ROUTE.2): OTV5 r165's cash-critical pages, word for word (main.py, execution/order_guard.py)
                      r"BOOKING FAILED AFTER A LIVE FILL|ORDER GUARD\b[^\n]*\bstill unresolved after|"
-                     r"UNRECORDED POSITION at the broker", re.IGNORECASE)
+                     r"UNRECORDED POSITION at the broker|"
+                     # v1.2 (ROUTE.3): OTV5 r171 58b0142 alert_route v5.2's own three, word for word (the lost-gone
+                     # close "Check the broker", exit_engine's 90 s net, the box's control-down notice)
+                     r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking", re.IGNORECASE)
+# v1.2: the box's control-down notice and its recovery line (OTV5 r171 alert_route control_watch_tick)
+CTL_DOWN_RE = re.compile(r"control not acking", re.IGNORECASE)
+CTL_UP_RE = re.compile(r"control acking again", re.IGNORECASE)
+# v1.2 (ROUTE.3): a live close the box is still working on - it says it retries. OTV5 65e09a1 execution/exit_engine.py
+# _alert_live_exit_once pages (each prefixed by the box with a siren) and position_manager's Exit NOT confirmed.
+TRANSIENT_RE = re.compile(r"LIVE close NOT FILLED by deadline|LIVE close UNFILLED at deadline|"
+                          r"LIVE close REJECTED\b[^\n]*retry loop engaged|"
+                          r"LIVE close REFUSED\b[^\n]*re-prices and retries|"
+                          r"LIVE close [0-9a-f]{6,8}: (?:NO MARK\b[^\n]*retrying each tick|the kept close order\b"
+                          r"[^\n]*could not be read|reply lost and the broker's book is UNREADABLE|reply lost, no order "
+                          r"in the book, and the positions are UNREADABLE)|Exit NOT confirmed for [0-9a-f]{6,8}")
+REF_RE = re.compile(r"(?:LIVE close(?: NOT FILLED by deadline| UNFILLED at deadline| REJECTED| REFUSED|"
+                    r" STILL NOT FILLED after \d+ s)?|Exit NOT confirmed for)\s+([0-9a-f]{8})\b")
 DISK_RE = re.compile(r"\bDISK\b", re.IGNORECASE)
 REFUSED_RE = re.compile(r"SESSION_LIMIT|sessions has exceeded", re.IGNORECASE)
 REQUESTED_STOP_RE = re.compile(r"shutdown|requested|SIGTERM|midnight|halt|self[_ -]?close|eod|instance stop|update|"
@@ -97,6 +131,7 @@ POLICY = collections.OrderedDict([
     ("DISK",         ("PURGE",        "now",    True)),    # PURGE only outside RTH on a flat box
     ("BOT_DOWN",     ("START_BOT",    "group",  False)),   # START_BOT only unexpected, in RTH, flat
     ("BOT_UP",       (None,           "group",  False)),
+    ("TRANSIENT",    (None,           "hold",   False)),   # v1.2: a live close being retried (held, folded/escalated)
     ("TRADE",        (None,           "group",  False)),   # ENT EXT RCV PHN, ADP on a paper box
     ("SUMMARY",      (None,           "group",  False)),   # SUM ORF
     ("OTHER",        (None,           "group",  False)),   # MSG and anything new
@@ -140,6 +175,8 @@ def classify(rec):
         return "CRITICAL"
     if code == "ADP" and not paper_box(rec):                    # v1.1: an adoption on a live (or unsaid) box
         return "CRITICAL"
+    if TRANSIENT_RE.search(text):                               # v1.2
+        return "TRANSIENT"
     if code == "DSK" or DISK_RE.search(text):
         return "DISK"
     if code == "BLD":
@@ -157,6 +194,28 @@ def classify(rec):
     if code in ("SUM", "ORF"):
         return "SUMMARY"
     return "OTHER"
+
+
+# v1.2 (ROUTE.3): the operator's four classes. critical: page now (the box pages it itself too) and investigate;
+# transient: hold for its resolution; routine: bundle; info: the router's usual grouping.
+CLASS_OF = {"CRITICAL": "critical", "BLIND_OPEN": "critical", "TRANSIENT": "transient", "TRADE": "routine",
+            "BLIND": "info", "REFUSED": "info", "SIGHT": "info", "DISK": "info", "BOT_DOWN": "info", "BOT_UP": "info",
+            "SUMMARY": "info", "OTHER": "info"}
+
+
+def alert_class(rec):
+    """-> critical | transient | routine | info (v1.2). A pure function of the record: the router uses it even with
+    no triage (a replay, a triage that raised)."""
+    return CLASS_OF.get(classify(rec), "info")
+
+
+def trade_ref(rec):
+    """The record's 8-character trade id: its ref field, else the id a retry page names in its words. '' if none."""
+    ref = str(rec.get("ref") or "").strip()[:8]
+    if ref:
+        return ref
+    m = REF_RE.search(str(rec.get("text") or ""))
+    return m.group(1) if m else ""
 
 
 FLAT_CMD = ("python3 -c \"import sqlite3,os;c=sqlite3.connect('file:'+os.path.expanduser('~/options-trader/trades.db')"
@@ -230,7 +289,8 @@ class Triage:
         planned = self._plan(box, typ, rec, now) if action else None
         self.write({"ts": round(now, 3), "kind": "event", "box": box, "type": typ, "code": rec.get("code"),
                     "id": rec.get("id"), "via": rec.get("via"), "open": rec.get("open"), "feed": feed,
-                    "action": planned or None, "notify": bool(must),
+                    "action": planned or None, "notify": bool(must), "cls": CLASS_OF.get(typ, "info"),
+                    "ref": trade_ref(rec) or None,
                     "text": str(rec.get("text", ""))[:300]})
         if planned:
             self.q.put((box, typ, planned, now, rec))

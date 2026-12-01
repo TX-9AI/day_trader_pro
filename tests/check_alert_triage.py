@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_alert_triage.py  v1.1
+day_trader_pro/tests/check_alert_triage.py  v1.2
+v1.2  2026-12-01  dtp r592 / ROUTE.3 — classes and parity with OTV5 r171's box list (alert_triage v1.2, alert_router v0.5.0). T1 knows TRANSIENT; T13 waits
+      out the routine bundle; T16 an ENT is in the bundle, not the P2 queue.
+  T18  every OTV5 65e09a1 live-close retry page (exit_engine _alert_live_exit_once's f-strings rendered, the box's siren
+       prefix) and position_manager's Exit NOT confirmed classify TRANSIENT, class transient, feed hold, and
+       trade_ref() reads the trade id from the words; the "no longer holds .. Check the broker" page is CRITICAL
+       (OTV5 r171), not transient;
+       a retry page that also names a critical word stays CRITICAL; a record's own ref wins
+  T19  alert_class() over every event type (critical / transient / routine / info), and the inbox line carries cls
+       and ref
+  T20  PARITY with the box (OTV5 r171 58b0142 notifications/alert_route v5.2, read from $OTV5_TREE, ~/OTV5 or the r171
+       build tree, whichever holds v5.2; SKIP with the reason when none does): every alternative of the box's
+       CRITICAL_RE is in alert_triage's CRIT_RE (DISK: DISK_RE) and in alert_router's; r171's rendered pages (the
+       90 s net, the lost-gone close, control not acking, the ROUTE.2 three) are critical on the box, CRITICAL here and
+       P0 in the router's regex; the 90 s net's trade id is read from its words; "control acking again" is not critical
+       on either side
 v1.1  2026-11-29  dtp r589 / ROUTE.2 — OTV5 r165's cash-critical pages and a live adoption are CRITICAL and sent now
       (alert_triage v1.1, alert_router v0.4.1). The page texts below are OTV5 2810f7a's f-strings rendered with sample
       values (main.py _x1_booking_failed, execution/order_guard.py _give_up_check, main.py _intraday_adopt's deferral).
@@ -111,7 +126,9 @@ cases = [(rec("HCF", "x"), "CRITICAL"), (rec("MSG", "KILL SWITCH engaged"), "CRI
          (rec("BLD", "BOT IS BLIND", cause="SESSION_LIMIT on dxlink"), "REFUSED"), (rec("DSK", "DISK 94%"), "DISK"),
          (rec("SEE", "Sight restored"), "SIGHT"), (rec("DN", "OptionsBot STOPPED"), "BOT_DOWN"),
          (rec("UP", "STARTED"), "BOT_UP"), (rec("ENT", "entered"), "TRADE"), (rec("SUM", "summary"), "SUMMARY"),
-         (rec("MSG", "something new"), "OTHER")]
+         (rec("MSG", "something new"), "OTHER"),
+         (rec("MSG", "\U0001F6A8 LIVE close NOT FILLED by deadline 9bc79f50 (order 531937797 ended Cancelled, zero "
+                     "fills) \u2014 position stays OPEN; re-pricing and retrying"), "TRANSIENT")]
 got = [(T.classify(r), want) for r, want in cases]
 ck("T1", all(g == w for g, w in got) and set(T.POLICY) == {w for _r, w in cases},
    "mismatches %s" % [(g, w) for g, w in got if g != w])
@@ -266,7 +283,7 @@ CLK.t = at(11, 0)
 r2 = ar.Router(p2, state_dir=os.path.join(TMP, "r13b"), clock=CLK, spool=False, triage=Boom(), log=lambda m: None)
 r2.tick()
 took = r2.ingest_alert("AMD", rec("ENT", "entered AMD", id="e1", ts=CLK.t))
-for _ in range(5):
+for _ in range(int(ar.ROUTINE_BUNDLE_S / 2) + 3):           # v1.2: an ENT is bundled ROUTINE_BUNDLE_S
     r2.tick()
     CLK.t += 2
 seen = []
@@ -345,6 +362,8 @@ def _where(rr, aid):
     for g in rr.groups.values():
         if any(str(x.get("id")) == aid for x in g.members.values()):
             return "group", None
+    if any("QQQ|%s" % aid in e["ids"] for e in rr.bundle):           # v1.2 (ROUTE.3): a routine event
+        return "bundle", None
     return None, None
 
 
@@ -370,7 +389,7 @@ got16["stub_now"] = _where(rr, "s.1")
 ok16 = (all(got16[k] == ("queue", ar.P_CRIT) and sent16[k] for k in list(PAGES) + ["adp"])
         and got16["stub_now"] == ("queue", ar.P_CRIT)
         and got16["plain"] == ("group", None) and not sent16["plain"]
-        and got16["ent"] == ("queue", ar.P_TRADE)
+        and got16["ent"] == ("bundle", None)
         and all(bare[k] == ("queue", ar.P_CRIT) for k in PAGES))
 ck("T16", ok16, "routed %r sent %r bare %r" % (got16, sent16, bare))
 
@@ -384,6 +403,113 @@ _typ, feed17, _pl = tr.on_event("QQQ", rec("ADP", ADP_TEXT, id="a.live"))
 row17 = inbox(sd)[-1]
 ck("T17", all(g == w for _kw, g, w in got17) and lone == "CRITICAL" and feed17 == "now" and row17["notify"] is True
    and row17["type"] == "CRITICAL", "%r lone %s feed %s" % ([x for x in got17 if x[1] != x[2]], lone, feed17))
+
+# T18 / T19 — v1.2 (ROUTE.3)
+S = "\U0001F6A8 "
+RETRY = {
+    "not_filled": S + "LIVE close NOT FILLED by deadline 9bc79f50 (order 531937797 ended Cancelled, zero fills) \u2014 "
+                      "position stays OPEN; re-pricing and retrying",
+    "unfilled": S + "LIVE close UNFILLED at deadline 9bc79f50 order 531937797; cancel failed (Timeout) \u2014 resuming "
+                    "same order next tick, position stays OPEN",
+    "rejected": S + "LIVE close REJECTED 9bc79f50 order 531937797: price too far \u2014 position stays OPEN; retry loop "
+                    "engaged",
+    "refused": S + "LIVE close REFUSED 9bc79f50 by the broker: margin \u2014 nothing working; position stays OPEN; the "
+                   "next pass re-prices and retries",
+    "nomark": S + "LIVE close 9bc79f50: NO MARK for CVX \u2014 nothing posted before the cross (no market order into an "
+                  "unknown book); retrying each tick, position stays OPEN",
+    "nomark2": S + "LIVE close 9bc79f50: NO MARK and no best case for CVX \u2014 nothing posted before the cross; "
+                   "retrying each tick, position stays OPEN",
+    "kept": S + "LIVE close 9bc79f50: the kept close order 531937797 could not be read (Timeout) \u2014 nothing posted; "
+                "it is re-read next pass, position stays OPEN",
+    "lostbook": S + "LIVE close 9bc79f50: reply lost and the broker's book is UNREADABLE (Timeout) \u2014 nothing posts "
+                    "until it reads; position stays OPEN",
+    "lostpos": S + "LIVE close 9bc79f50: reply lost, no order in the book, and the positions are UNREADABLE (x) \u2014 "
+                   "nothing posts until they read; position stays OPEN",
+    "notconf": "Exit NOT confirmed for 9bc79f50 (no fill) \u2014 position stays OPEN, will retry",
+}
+got18 = {k: (T.classify(rec("MSG", t)), T.alert_class(rec("MSG", t)), T.trade_ref(rec("MSG", t))) for k, t in RETRY.items()}
+gone = T.classify(rec("MSG", S + "LIVE close 9bc79f50: reply lost, no close order in the book, and the broker no longer "
+                             "holds 8 of CVX \u2014 NO new close (it could open a short); the reconcile settles the row. "
+                             "Check the broker."))
+crit18 = T.classify(rec("MSG", RETRY["not_filled"] + " KILL SWITCH"))
+own = T.trade_ref(rec("MSG", RETRY["not_filled"], ref="abcdef12"))
+tr, clk, posts, cmds, sd = mk(at(11, 0))
+_t, feed18, _p = tr.on_event("CVX", rec("MSG", RETRY["not_filled"], id="tr.1"))
+ck("T18", all(v == ("TRANSIENT", "transient", "9bc79f50") for v in got18.values()) and gone == "CRITICAL"
+   and crit18 == "CRITICAL" and own == "abcdef12" and feed18 == "hold" and cmds == [],
+   "%r gone %s crit %s own %s feed %s" % ({k: v for k, v in got18.items() if v[0] != "TRANSIENT" or v[2] != "9bc79f50"},
+                                         gone, crit18, own, feed18))
+want19 = {"CRITICAL": "critical", "BLIND_OPEN": "critical", "TRANSIENT": "transient", "TRADE": "routine"}
+cls19 = {t: T.CLASS_OF.get(t) for t in T.POLICY}
+row19 = inbox(sd)[-1]
+ok19 = (set(cls19) == set(T.POLICY) and all(cls19[t] == want19.get(t, "info") for t in T.POLICY)
+        and T.alert_class(rec("EXT", "x")) == "routine" and T.alert_class(rec("HCF", "x")) == "critical"
+        and T.alert_class(rec("ADP", "ADOPTED", mode="PAPER")) == "routine" and T.alert_class(rec("UP", "x")) == "info"
+        and row19["cls"] == "transient" and row19["ref"] == "9bc79f50")
+ck("T19", ok19, "%r row %r" % (cls19, {k: row19.get(k) for k in ("cls", "ref")}))
+
+# T20 — parity with the box's critical list (OTV5 r171)
+import importlib.util  # noqa: E402
+import re as _re  # noqa: E402
+
+
+def _box_route():
+    for tree in (os.environ.get("OTV5_TREE"), os.path.expanduser("~/OTV5"), "/home/ubuntu/otv5_builds/alert_direct/w"):
+        f = os.path.join(tree or "/nonexistent", "notifications", "alert_route.py")
+        if os.path.exists(f) and "alert_route.py  v5.2" in open(f, encoding="utf-8").read(3000):
+            src = open(f, encoding="utf-8").read()
+            m = _re.search(r"^CRITICAL_RE = re\.compile\((.*?)re\.IGNORECASE\)", src, _re.S | _re.M)
+            pat = "".join(eval(x) for x in _re.findall(r'r"(?:[^"\\]|\\.)*"', m.group(1)))  # noqa: S307
+            return tree, _re.compile(pat, _re.IGNORECASE)
+    return None, None
+
+
+def _alts(p):
+    out, depth, cur, i = [], 0, "", 0
+    while i < len(p):
+        ch = p[i]
+        if ch == "\\":
+            cur += p[i:i + 2]
+            i += 2
+            continue
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        if ch == "|" and depth == 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+        i += 1
+    return out + [cur]
+
+
+tree20, BOX_RE = _box_route()
+if BOX_RE is None:
+    ck("T20", True, "SKIP - no OTV5 tree with alert_route v5.2 here")
+else:
+    box_alts = set(_alts(BOX_RE.pattern))
+    tri_alts, rt_alts = set(_alts(T.CRIT_RE.pattern)), set(_alts(ar.CRIT_RE.pattern))
+    miss_t = sorted(box_alts - tri_alts - {"DISK"})
+    miss_r = sorted(box_alts - rt_alts)
+    R171 = {
+        "net90": "\U0001F6A8 LIVE close STILL NOT FILLED after 90 s 9bc79f50 (runaway_fizzle): 8 of 8 contract(s) still "
+                 "OPEN; close order(s) 531937797, 531938160; mark 1.85; last limit 1.85; first attempt 10:12:06 ET (92 s "
+                 "ago); the box keeps retrying",
+        "lostgone": "\U0001F6A8 LIVE close 9bc79f50: reply lost, no close order in the book, and the broker no longer "
+                    "holds 8 of CVX   261205P00212500 \u2014 NO new close (it could open a short); the reconcile settles "
+                    "the row. Check the broker.",
+        "ctldown": "\U0001F6A8 CVX: control not acking for 184 s - alerts now direct from this box (routine ones too) "
+                   "until control returns",
+    }
+    R171.update({"r2_" + k: v for k, v in PAGES.items()})
+    up = "\u2705 CVX: control acking again - routine alerts come from control again"
+    bad = {k: (bool(BOX_RE.search(t)), T.classify(rec("MSG", t)), bool(ar.CRIT_RE.search(t))) for k, t in R171.items()}
+    bad = {k: v for k, v in bad.items() if v != (True, "CRITICAL", True)}
+    ck("T20", not miss_t and not miss_r and not bad and T.trade_ref(rec("MSG", R171["net90"])) == "9bc79f50"
+       and not BOX_RE.search(up) and T.classify(rec("MSG", up)) == "OTHER" and not ar.CRIT_RE.search(up),
+       "tree %s miss_triage %r miss_router %r bad %r" % (tree20, miss_t, miss_r, bad))
 
 print()
 if FAILS:

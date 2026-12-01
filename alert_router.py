@@ -1,5 +1,35 @@
 #!/usr/bin/env python3
-# day_trader_pro/alert_router.py — v0.4.1
+# day_trader_pro/alert_router.py — v0.5.0
+# v0.5.0 (2026-12-01) — dtp r592 / ROUTE.3 — TRIAGED, BUNDLED, INVESTIGATED, IN ORDER. 12-01 10:12 CVX 9bc79f50: the box
+#   paged "LIVE close NOT FILLED by deadline .. position stays OPEN; re-pricing and retrying" (a MSG: grouped 20 s)
+#   and 3.6 s later "CVX CLOSED .. pnl=$-8.00" (an EXT: P2, sent at once), so Telegram showed "stays OPEN" AFTER the
+#   close. The operator: "I want them triaged, bundled & or investigated"; "the routine ones should come from you &
+#   the emergency ones should come to us both at the same ... if you're up, I'll be waiting for your response to any
+#   critical alerts I receive directly from the bots". Every alert now has a CLASS (alert_triage.alert_class, a pure
+#   function, so a replay or a raising triage still classes it):
+#     critical   (CRIT_RE / the triage's "now" / HCF EXR SLC RCU / a live ADP / BLIND with positions): never held.
+#                The box pages it itself (via=direct; dedup by id, as before) or control sends it at P0 (via=control);
+#                either way control INVESTIGATES it (alert_investigate.py: one read-only ssh probe + a headless claude
+#                read, on a thread) and sends the answer, "re: <alert>": the finding, money at risk or not, the action.
+#                If no finding by INVESTIGATE_ACK_S a short "Control has it, investigating" goes first; at
+#                INVESTIGATE_BUDGET_S without one, a "no finding in time - check TastyTrade" line closes it.
+#     transient  (a live close the box says it is retrying): HELD TRANSIENT_HOLD_S for the close of the same trade
+#                (EXT, same box, same 8-character ref). Resolved -> ONE message ("CVX close needed a retry: first
+#                close order 531937797 ended Cancelled unfilled; the retry closed it 4 s later" + the CLOSED line),
+#                sent at once in event order. Unresolved -> escalated to critical (P0 page + investigation). A retry page
+#                that arrives after its trade's close was already delivered is not sent (decision "stale").
+#     routine    (ENT EXT RCV PHN, a paper ADP): BUNDLED ROUTINE_BUNDLE_S into one digest, chronological, each line
+#                labelled [LIVE] / [PAPER]; a single event is its own words with the label.
+#     info       everything else: the router's existing grouping (UP / DN / MSG groups, BLIND episodes, digest).
+#   ORDER: every queued message carries its events' box timestamps; a message is never sent while an older event of
+#   the same box waits in the queue (the older goes first), a critical first pulls its box's older held events into
+#   the queue, and a bundle keeps back a box's events newer than that box's open hold. Every hold / fold / bundle /
+#   escalation / stale / investigation decision is a line in data/alert_router/decisions/<ET day>.jsonl.
+#   OTV5 r171's box half: "no longer holds .. NO new close", "STILL NOT FILLED after" (the box's 90 s net) and
+#   "control not acking" are critical here too (the box sends them direct; control dedups and follows up: a 90 s net
+#   whose trade control already investigated is one investigation; "control not acking" is answered from control's
+#   own health, once for the fleet), and the boxes' "control acking again" lines fold into ONE line (CTL_FOLD_HOLD_S).
+#   Gate tests/check_alert_router.py v1.3 A15-A24, tests/check_alert_investigate.py.
 # v0.4.1 (2026-11-29) — dtp r589 / ROUTE.2 — A TRIAGE "now" IS SENT NOW. alert_triage v1.1 reads OTV5 r165's
 #   cash-critical pages (BOOKING FAILED AFTER A LIVE FILL, the order guard's "still unresolved after", UNRECORDED
 #   POSITION at the broker) and an adoption on a live box (ADP) as CRITICAL, feed "now". Until now _place ignored the
@@ -89,10 +119,11 @@ import threading
 import time
 from datetime import datetime
 
+import alert_triage
 import config
 import ettime
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 
@@ -125,8 +156,23 @@ CRIT_RE = re.compile(r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|DISK|RECONCI
                      r"LONE SHORT|GO TO TASTYTRADE NOW|"
                      # v0.4.1 (ROUTE.2): the same three phrases as alert_triage v1.1 (OTV5 r165's page texts)
                      r"BOOKING FAILED AFTER A LIVE FILL|ORDER GUARD\b[^\n]*\bstill unresolved after|"
-                     r"UNRECORDED POSITION at the broker", re.IGNORECASE)
+                     r"UNRECORDED POSITION at the broker|"
+                     # v0.5.0 (ROUTE.3): OTV5 r171 alert_route v5.2's own three, as alert_triage v1.2
+                     r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking", re.IGNORECASE)
 STATUS_KINDS = ("working", "recovered", "info", "critical")
+
+# v0.5.0 (ROUTE.3) windows
+TRANSIENT_HOLD_S = 40.0      # a retried live close waits this long for its trade's close before it is escalated
+ROUTINE_BUNDLE_S = 30.0      # trade fills / closes gathered into one digest
+INVESTIGATE_ACK_S = 20.0     # no finding by then -> "Control has it, investigating" goes out first
+INVESTIGATE_BUDGET_S = 100.0  # no finding by then -> "no finding in time" closes it (the operator's target: < 2 min)
+INVESTIGATE_DEDUP_S = 600.0  # one investigation per box + trade (or alert shape) per this
+INVESTIGATE_MAX_DAY = 40
+INVESTIGATE_PARALLEL = 2
+CLOSED_MEMORY_S = 900.0      # a close remembered this long (a late retry page of a closed trade is stale)
+CTL_FOLD_HOLD_S = 75.0       # the fleet's "control acking again" lines (each box confirms CONTROL_UP_CONFIRM_S 60 s
+                             # after its own ack refresh) are gathered this long into one line
+TAG_RE = re.compile(r"\[(LIVE|PAPER)\]")
 
 
 
@@ -154,13 +200,14 @@ def _shape(text, box):
 
 # ── the queue entry ─────────────────────────────────────────────────────────────────────────────────────────────────
 class Msg:
-    __slots__ = ("text", "prio", "ids", "enq", "attempts", "backoff", "not_before", "label")
+    __slots__ = ("text", "prio", "ids", "enq", "attempts", "backoff", "not_before", "label", "ev")
 
-    def __init__(self, text, prio, ids=(), enq=None, label=""):
+    def __init__(self, text, prio, ids=(), enq=None, label="", ev=None):
         self.text = text if len(text) <= MAX_TEXT else text[:MAX_TEXT - 12] + "\n…(cut)"
         self.prio, self.ids, self.label = prio, list(ids), label
         self.enq = _now() if enq is None else enq
         self.attempts, self.backoff, self.not_before = 0, BACKOFF_START_S, 0.0
+        self.ev = dict(ev or {})                      # v0.5.0: box -> the oldest box timestamp of its events here
 
 
 class Group:
@@ -188,7 +235,8 @@ class Episode:
 
 
 class Router:
-    def __init__(self, post, state_dir=None, clock=_now, log=None, spool=True, triage=None):
+    def __init__(self, post, state_dir=None, clock=_now, log=None, spool=True, triage=None, investigator=None,
+                 spawn=None):
         self.post = post                              # post(text) -> ("ok"|"retry"|"fatal", retry_after|None, why)
         self.state_dir = state_dir or STATE_DIR
         self.clock = clock
@@ -210,6 +258,21 @@ class Router:
         self.sent = []                                # (ts, label, text) — what went out, for tests and status
         self.dropped = 0
         self.triage = triage                          # alert_triage.Triage (v0.4.0) or None
+        # v0.5.0 (ROUTE.3)
+        self.investigator = investigator              # alert_investigate.Investigator or None (no follow-ups)
+        self.spawn = spawn or self._spawn_thread
+        self.inv_sem = threading.Semaphore(INVESTIGATE_PARALLEL)
+        self.holds = collections.OrderedDict()        # (box, ref | "id:"+id) -> hold dict
+        self.bundle = []                              # routine entries {ts, seq, box, text, ids, ref, code}
+        self.bundle_due = None
+        self.ref_mode, self.box_mode = {}, {}         # (box, ref) / box -> "LIVE" | "PAPER"
+        self.closed = {}                              # (box, ref) -> {"ts", "t_in", "sent": bool}
+        self.escalated = {}                           # (box, ref) -> clock of the escalation page
+        self.inv = {}                                 # key -> investigation dict
+        self.inv_day = collections.Counter()
+        self.decisions = collections.deque(maxlen=4000)
+        self.ev_seq = itertools.count()
+        self._replaying = False
         if self.spool_on:
             os.makedirs(self.state_dir, exist_ok=True)
 
@@ -242,6 +305,12 @@ class Router:
                 o["live"] = not rec.get("paper")
         if "[LIVE]" in str(rec.get("text", "")):
             o["live"] = True
+        m = TAG_RE.search(str(rec.get("text", "")))       # v0.5.0: the trade's / box's mode for the digest labels
+        if m:
+            if code == "ENT" and ref:
+                self.ref_mode[(box, ref[:8])] = m.group(1)
+            elif code == "UP":
+                self.box_mode[box] = m.group(1)
 
     def open_n(self, box):
         """The larger of the box's last reported count (a BLIND names it) and the ENT/EXT-tracked set: when the two
@@ -310,11 +379,27 @@ class Router:
 
     def _place(self, box, rec, now, feed="group"):
         code = rec.get("code", "MSG")
+        now_crit = feed == "now" or bool(CRIT_RE.search(rec.get("text", "")))     # v0.4.1: the triage's "now"
+        cls = self._class(rec, now_crit)                                         # v0.5.0
         if code in EPISODE_CODES:
+            if cls == "critical":                     # BLIND with positions: the episode as before + a follow-up
+                self._investigate(box, rec, now, why="BLIND with open positions")
             return self._blind(box, rec, now)
         if code == "SEE":
             return self._sight(box, rec, now)
-        now_crit = feed == "now" or bool(CRIT_RE.search(rec.get("text", "")))     # v0.4.1: the triage's "now"
+        if cls == "critical":
+            return self._critical(box, rec, now)
+        if cls == "transient":
+            return self._transient(box, rec, now)
+        if cls == "routine":
+            return self._routine(box, rec, now)
+        if alert_triage.CTL_UP_RE.search(str(rec.get("text", ""))):    # v0.5.0: the fleet's recovery lines -> one
+            gk = ("CTLUP", "")
+            if gk not in self.groups:
+                self.groups[gk] = Group(gk, "CTLUP", now, now + CTL_FOLD_HOLD_S)
+            self.groups[gk].members[box] = rec
+            self._decide("ctl_up_fold", box, ["%s|%s" % (box, rec.get("id"))], via=rec.get("via"))
+            return None
         if code in GROUP_CODES and rec.get("via") == "control" and not now_crit:
             gk = (code, (rec.get("cause") or "") if code != "MSG" else _shape(rec.get("text"), box))
             g = self.groups.get(gk)
@@ -327,8 +412,365 @@ class Router:
         prio = CODE_PRIO.get(code, P_LOW)
         if now_crit:
             prio = P_CRIT
-        self._enqueue(Msg(rec.get("text", ""), prio, ["%s|%s" % (box, rec.get("id"))], now, label=code))
+        self._enqueue(Msg(rec.get("text", ""), prio, ["%s|%s" % (box, rec.get("id"))], now, label=code,
+                          ev={box: self._ets(rec, now)}))
         return None
+
+    # ── v0.5.0 (ROUTE.3): classes, holds, the routine bundle, investigations ───────────────────────────────────────
+    def _class(self, rec, now_crit=False):
+        if now_crit:
+            return "critical"
+        try:
+            return alert_triage.alert_class(rec)
+        except Exception:                                       # noqa: BLE001 - an unknown record keeps the old path
+            return "info"
+
+    @staticmethod
+    def _ref(rec):
+        try:
+            return alert_triage.trade_ref(rec)
+        except Exception:                                       # noqa: BLE001
+            return str(rec.get("ref") or "")[:8]
+
+    def _ets(self, rec, now):
+        try:
+            return float(rec.get("ts"))
+        except (TypeError, ValueError):
+            return now
+
+    def _decide(self, decision, box="", ids=(), **kw):
+        row = {"at": round(self.clock(), 3), "decision": decision, "box": box, "ids": list(ids)}
+        row.update({k: v for k, v in kw.items() if v is not None})
+        self.decisions.append(row)
+        if not self.spool_on:
+            return
+        try:
+            d = datetime.fromtimestamp(self.clock(), ettime.ET).date().isoformat()
+            dd = os.path.join(self.state_dir, "decisions")
+            os.makedirs(dd, exist_ok=True)
+            with open(os.path.join(dd, "%s.jsonl" % d), "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+        except Exception as e:                                  # noqa: BLE001
+            self.log("decision not written (%s)" % type(e).__name__)
+
+    def _mode(self, box, rec, ref=""):
+        t = str(rec.get("text", ""))
+        m = TAG_RE.search(t)
+        if m:
+            return m.group(1)
+        if ref and (box, ref) in self.ref_mode:
+            return self.ref_mode[(box, ref)]
+        if "LIVE close" in t:
+            return "LIVE"
+        return self.box_mode.get(box) or ("LIVE" if self.open.get(box, {}).get("live") else "")
+
+    def _tagged(self, box, rec, ref=""):
+        t = str(rec.get("text", ""))
+        if TAG_RE.search(t):
+            return t
+        mode = self._mode(box, rec, ref)
+        return ("[%s] %s" % (mode, t)) if mode else t
+
+    def _critical(self, box, rec, now):
+        ets = self._ets(rec, now)
+        self._flush_box(box, now, before=ets, escalate_holds=True)
+        aid = "%s|%s" % (box, rec.get("id"))
+        if rec.get("via") != "control":
+            self._decide("critical_direct", box, [aid], note="the box paged it; control follows up",
+                         text=str(rec.get("text", ""))[:120])
+        else:
+            self._decide("critical_now", box, [aid], text=str(rec.get("text", ""))[:120])
+            self._enqueue(Msg(rec.get("text", ""), P_CRIT, [aid], now, label=rec.get("code", "MSG"), ev={box: ets}))
+        self._investigate(box, rec, now, why="critical alert")          # after the page: it never goes first
+        return None
+
+    def _transient(self, box, rec, now):
+        ref = self._ref(rec)
+        ets = self._ets(rec, now)
+        aid = "%s|%s" % (box, rec.get("id"))
+        key = (box, ref) if ref else (box, "id:%s" % rec.get("id"))
+        # out of order: its close already reached control
+        if ref:
+            for i, e in enumerate(self.bundle):
+                if e["box"] == box and e["code"] == "EXT" and e["ref"] == ref:
+                    self.bundle.pop(i)
+                    e = dict(e, text=e["rec"].get("text", ""))
+                    hold = {"box": box, "ref": ref, "recs": [rec], "ids": [aid], "t_in": now, "ts": ets,
+                            "due": now + TRANSIENT_HOLD_S}
+                    self._decide("hold", box, [aid], ref=ref, note="its close arrived first")
+                    return self._fold(hold, e, now, ext_ids=e["ids"], ext_ts=e["ts"])
+            c = self.closed.get((box, ref))
+            if c is not None and c.get("sent"):
+                self._decide("stale", box, [aid], ref=ref, note="the close of this trade was already delivered; "
+                             "the retry page is not sent", text=str(rec.get("text", ""))[:160])
+                self._spool({"t": "done", "ids": [aid], "suppressed": True})
+                return None
+        h = self.holds.get(key)
+        if h is not None:                             # a second retry page of the same trade rides the first hold
+            h["recs"].append(rec)
+            h["ids"].append(aid)
+            self._decide("hold_join", box, [aid], ref=ref or None)
+            return None
+        self.holds[key] = {"box": box, "ref": ref, "recs": [rec], "ids": [aid], "t_in": now, "ts": ets,
+                           "due": now + TRANSIENT_HOLD_S}
+        self._decide("hold", box, [aid], ref=ref or None, window_s=TRANSIENT_HOLD_S,
+                     text=str(rec.get("text", ""))[:160])
+        return None
+
+    def _routine(self, box, rec, now):
+        code = str(rec.get("code") or "")
+        ref = str(rec.get("ref") or "")[:8]
+        ets = self._ets(rec, now)
+        aid = "%s|%s" % (box, rec.get("id"))
+        if code == "EXT":
+            hkey = (box, ref) if ref and (box, ref) in self.holds else next(
+                (k for k, h in self.holds.items() if h["box"] == box and not h["ref"]), None)
+            if hkey is not None:
+                return self._fold(self.holds.pop(hkey), {"box": box, "text": rec.get("text", ""), "ref": ref},
+                                  now, ext_ids=[aid], ext_ts=ets, ext_rec=rec)
+            if ref:
+                self.closed[(box, ref)] = {"ts": ets, "t_in": now, "sent": rec.get("via") != "control"}
+        if rec.get("via") != "control":
+            self._decide("routine_direct", box, [aid], note="the box sent it itself")
+            return None
+        note = ""
+        if code == "EXT" and ref and (box, ref) in self.escalated:
+            note = "\n(this closes trade %s from the %s ET page)" % (ref, et_hm(self.escalated.pop((box, ref))))
+        self.bundle.append({"ts": ets, "seq": next(self.ev_seq), "box": box, "rec": rec, "note": note, "ids": [aid],
+                            "ref": ref, "code": code})
+        if self.bundle_due is None:
+            self.bundle_due = now + ROUTINE_BUNDLE_S
+        self._decide("bundle", box, [aid], ref=ref or None, due_in_s=round(self.bundle_due - now, 1))
+        return None
+
+    @staticmethod
+    def _retry_summary(text):
+        t = str(text or "")
+        m = re.search(r"order (\d+) ended (\w+)", t)
+        if "NOT FILLED" in t or "UNFILLED" in t:
+            return ("first close order %s ended %s unfilled" % (m.group(1), m.group(2))) if m else \
+                "the first close order did not fill by its deadline"
+        if "REJECTED" in t:
+            return "the first close order was rejected"
+        if "REFUSED" in t:
+            return "the broker refused the first close"
+        if "NO MARK" in t:
+            return "there was no mark for the first close"
+        if "could not be read" in t or "reply lost" in t:
+            return "the first close's state could not be read"
+        if "Exit NOT confirmed" in t:
+            return "the first exit was not confirmed"
+        return "the first close attempt did not complete"
+
+    def _fold(self, hold, ext, now, ext_ids=(), ext_ts=None, ext_rec=None):
+        box, ref = hold["box"], hold["ref"]
+        first = hold["recs"][0]
+        dt = max(0.0, float(ext_ts if ext_ts is not None else now) - hold["ts"])
+        mode = self._mode(box, first, ref) or "LIVE"
+        ext_text = str(ext.get("text") or "")
+        if not TAG_RE.search(ext_text):
+            ext_text = "[%s] %s" % (mode, ext_text)
+        tries = len(hold["recs"])
+        text = ("\U0001F501 %s close needed %s (trade %s): %s; it closed %.0f s later.\n%s" % (
+            box, "a retry" if tries == 1 else "%d retries" % tries, ref or "?", self._retry_summary(first.get("text")),
+            dt, ext_text))
+        ids = list(hold["ids"]) + list(ext_ids)
+        if ref:
+            self.closed[(box, ref)] = {"ts": ext_ts, "t_in": now, "sent": True}
+        self._flush_box(box, now, before=hold["ts"], escalate_holds=False)
+        self._decide("fold", box, ids, ref=ref or None, gap_s=round(dt, 1), text=text[:200])
+        self._enqueue(Msg(text, P_TRADE, ids, now, label="fold", ev={box: hold["ts"]}))
+        return None
+
+    def _escalate(self, key, now, why="unresolved"):
+        h = self.holds.pop(key, None)
+        if h is None:
+            return
+        box, ref = h["box"], h["ref"]
+        first = h["recs"][0]
+        waited = now - h["t_in"]
+        if ref:
+            self.escalated[(box, ref)] = now
+        routed = any(r.get("via") == "control" for r in h["recs"])
+        body = str(first.get("text", "")).strip() if routed else "(the box paged this itself)"
+        text = ("\U0001F6A8 %s LIVE close NOT resolved %.0f s after the box said it was retrying (trade %s) - the "
+                "position may still be OPEN.\nBox: %s\nControl is investigating; the finding follows." % (
+                    self._tag(box), waited, ref or "?", body))
+        self._decide("escalate", box, h["ids"], ref=ref or None, waited_s=round(waited, 1), why=why)
+        self._enqueue(Msg(text, P_CRIT, h["ids"], now, label="escalate", ev={box: h["ts"]}))
+        self._investigate(box, first, now, ref=ref, why="a retried live close still unresolved after %.0f s" % waited)
+
+    def _flush_box(self, box, now, before=None, escalate_holds=False):
+        """Bring `box`'s held events older than `before` into the queue now (a critical or a fold must not overtake
+        them). Bundle entries go as one message, group members as their own words; open holds escalate when asked."""
+        lim = float("inf") if before is None else before
+        mine = [e for e in self.bundle if e["box"] == box and e["ts"] <= lim]
+        if mine:
+            self.bundle = [e for e in self.bundle if e not in mine]
+            self._emit_bundle(mine, now, why="ahead of a newer %s event" % box)
+            if not self.bundle:
+                self.bundle_due = None
+        for gk, g in list(self.groups.items()):
+            m = g.members.get(box)
+            if m is not None and self._ets(m, now) <= lim:
+                g.members.pop(box)
+                ids = ["%s|%s" % (box, m.get("id"))]
+                self._enqueue(Msg(m.get("text", ""), CODE_PRIO.get(g.code, P_LOW), ids, now, label=g.code,
+                                  ev={box: self._ets(m, now)}))
+                self._decide("group_flush_early", box, ids)
+                if not g.members:
+                    del self.groups[gk]
+        if escalate_holds:
+            for k in [k for k, h in self.holds.items() if h["box"] == box and h["ts"] <= lim]:
+                self._escalate(k, now, why="a critical alert from the same box")
+
+    def _emit_bundle(self, entries, now, why=""):
+        entries = [e for e in sorted(entries, key=lambda e: (e["ts"], e["seq"]))
+                   if not all(tuple(i.split("|", 1)) in self.direct_done for i in e["ids"])]
+        if not entries:
+            return
+        ids = [i for e in entries for i in e["ids"]]
+        ev = {}
+        for e in entries:
+            ev[e["box"]] = min(ev.get(e["box"], e["ts"]), e["ts"])
+        for e in entries:
+            if e["code"] == "EXT" and e["ref"] and (e["box"], e["ref"]) in self.closed:
+                self.closed[(e["box"], e["ref"])]["sent"] = True
+        for e in entries:                             # labelled at the flush: an ENT that arrived late still names it
+            e["text"] = self._tagged(e["box"], e["rec"], e["ref"]) + e.get("note", "")
+        if len(entries) == 1:
+            text = entries[0]["text"]
+        else:
+            nl = sum(1 for e in entries if "[LIVE]" in e["text"])
+            np_ = sum(1 for e in entries if "[PAPER]" in e["text"])
+            head = "\U0001F4CB %d trade events %s-%s ET (%d LIVE, %d paper)" % (
+                len(entries), et_hm(entries[0]["ts"]), et_hm(entries[-1]["ts"]), nl, np_)
+            text = head + "\n" + "\n".join(e["text"] for e in entries)
+        self._decide("bundle_flush", "", ids, n=len(entries), why=why or None)
+        self._enqueue(Msg(text, P_TRADE, ids, now, label="bundle", ev=ev))
+
+    def _tick_v5(self, now):
+        for k in [k for k, h in self.holds.items() if now >= h["due"]]:
+            self._escalate(k, now)
+        if self.bundle_due is not None and now >= self.bundle_due:
+            held_ts = {}
+            for h in self.holds.values():
+                held_ts[h["box"]] = min(held_ts.get(h["box"], h["ts"]), h["ts"])
+            go = [e for e in self.bundle if not (e["box"] in held_ts and e["ts"] > held_ts[e["box"]])]
+            keep = [e for e in self.bundle if e not in go]
+            self.bundle = keep
+            if go:
+                self._emit_bundle(go, now)
+            if keep:
+                self._decide("bundle_keep_back", "", [i for e in keep for i in e["ids"]],
+                             note="newer than the same box's open hold")
+                self.bundle_due = min(h["due"] for h in self.holds.values()) + 0.5 if self.holds else now
+            else:
+                self.bundle_due = None
+        for k in [k for k, c in self.closed.items() if now - c["t_in"] > CLOSED_MEMORY_S]:
+            del self.closed[k]
+        for k, inv in list(self.inv.items()):
+            if inv["done"]:
+                if now - inv["start"] > INVESTIGATE_DEDUP_S:
+                    del self.inv[k]
+                continue
+            if not inv["acked"] and now - inv["start"] >= INVESTIGATE_ACK_S:
+                inv["acked"] = True
+                self._decide("investigate_ack", inv["box"], [], ref=inv["ref"] or None)
+                self._enqueue(Msg("\U0001F50E Control has it: %s - investigating (%s); the finding follows." % (
+                    inv["label"], inv["why"]), P_CRIT, [], now, label="inv-ack"))
+            if now - inv["start"] >= INVESTIGATE_BUDGET_S:
+                inv["done"], inv["timed_out"] = True, True
+                self._decide("investigate_timeout", inv["box"], [], ref=inv["ref"] or None)
+                self._enqueue(Msg("\U0001F50E re: %s\nNo finding within %.0f s (the box could not be read in time). "
+                                  "Action: check TastyTrade and the box." % (inv["label"], INVESTIGATE_BUDGET_S),
+                                  P_CRIT, [], now, label="inv-timeout"))
+
+    @staticmethod
+    def _spawn_thread(fn):
+        threading.Thread(target=fn, name="alert-investigate", daemon=True).start()
+
+    def _investigate(self, box, rec, now, ref=None, why=""):
+        if alert_triage.CTL_DOWN_RE.search(str(rec.get("text", ""))) and not self._replaying:
+            return self._answer_ctl_down(box, rec, now)
+        ref = self._ref(rec) if ref is None else ref
+        key = (box, ref or _shape(rec.get("text"), box)[:80])
+        if self._replaying:
+            self._decide("investigate_skip", box, [], ref=ref or None, note="a spool replay after a restart")
+            return
+        try:
+            if alert_triage.classify(rec) == "DISK":            # a disk page is the triage's PURGE path, not a trade
+                return
+        except Exception:                                       # noqa: BLE001
+            pass
+        label = "%s %s" % (box, re.sub(r"\s+", " ", str(rec.get("text", ""))).strip()[:90])
+        if self.investigator is None:
+            self._decide("investigate_off", box, [], ref=ref or None, note="no investigator (dry run / gate)")
+            return
+        old = self.inv.get(key)
+        if old is not None and now - old["start"] < INVESTIGATE_DEDUP_S:
+            self._decide("investigate_dedup", box, [], ref=ref or None)
+            return
+        day = datetime.fromtimestamp(now, ettime.ET).date().isoformat()
+        if self.inv_day[day] >= INVESTIGATE_MAX_DAY:
+            self._decide("investigate_cap", box, [], ref=ref or None)
+            return
+        self.inv_day[day] += 1
+        inv = {"box": box, "ref": ref, "start": now, "acked": False, "done": False, "timed_out": False,
+               "label": label, "why": why, "ets": self._ets(rec, now)}
+        self.inv[key] = inv
+        self._decide("investigate_start", box, [], ref=ref or None, why=why)
+        rec = dict(rec)
+
+        def work():
+            with self.inv_sem:
+                try:
+                    text, risk = self.investigator.run(box, rec, ref=ref, why=why)
+                except Exception as e:                          # noqa: BLE001 - a failure is a sentence, not a crash
+                    text, risk = "%s: the investigation failed (%s)." % (box, type(e).__name__), None
+            self.finding(key, text, risk)
+        try:
+            self.spawn(work)
+        except Exception as e:                                  # noqa: BLE001
+            inv["done"] = True
+            self._decide("investigate_failed", box, [], why=type(e).__name__)
+
+    def _answer_ctl_down(self, box, rec, now):
+        """A box's "control not acking" page: the answer is control's own health, sent once for the fleet."""
+        key = ("*", "ctl-down")
+        old = self.inv.get(key)
+        if old is not None and now - old["start"] < INVESTIGATE_DEDUP_S:
+            self._decide("investigate_dedup", box, [], note="control-down notice: answered once for the fleet")
+            return
+        self.inv[key] = {"box": box, "ref": "", "start": now, "acked": True, "done": False, "timed_out": False,
+                         "label": "%s control not acking" % box, "why": "control-down notice",
+                         "ets": self._ets(rec, now)}
+        self._decide("investigate_start", box, [], why="control-down notice (control's own health)")
+        last = ("%.0f s ago" % (now - self.last_send)) if self.last_send else "none yet"
+        ok = self.healthy(now)
+        self.finding(key, "Control is %s: it received this page at %s ET; Telegram queue %d, last send %s. %s" % (
+            "UP" if ok else "DEGRADED", et_hm(now), len(self.queue), last,
+            "Routine alerts come from control again once each box sees its ack (a 'control acking again' line "
+            "follows)." if ok else "Control cannot deliver reliably; the boxes keep sending direct."),
+            False if ok else None)
+
+    def finding(self, key, text, risk):
+        """An investigation's answer. Sent as "re: <alert>"; P0 unless it says no money is at risk."""
+        now = self.clock()
+        with self.lock:
+            inv = self.inv.get(key)
+            if inv is None:
+                return
+            late = inv["done"]
+            inv["done"] = True
+            action = {True: "Action: CHECK TASTYTRADE NOW - money may be at risk.",
+                      False: "Action: none needed - nothing is at risk.",
+                      None: "Action: check TastyTrade and the box."}[risk if risk in (True, False) else None]
+            msg = "\U0001F50E re: %s%s\n%s\n%s" % (inv["label"], " (late)" if late else "", str(text).strip(), action)
+            self._decide("investigate_done", inv["box"], [], ref=inv["ref"] or None, risk=risk,
+                         took_s=round(now - inv["start"], 1), late=late, finding=str(text)[:300])
+            self._enqueue(Msg(msg, P_HIGH if risk is False else P_CRIT, [], now, label="finding",
+                              ev={inv["box"]: inv["ets"] + 0.0005}))       # after the alert it answers
 
     def _episode_for(self, box=None, cause=None, boxes=()):
         """The open episode matching a box, a box set or a cause (prefix either way)."""
@@ -407,6 +849,7 @@ class Router:
         now = self.clock() if now is None else now
         with self.lock:
             self.last_tick = now
+            self._tick_v5(now)                        # v0.5.0: holds, the routine bundle, investigation clocks
             for gk in [k for k, g in self.groups.items() if now >= g.due]:
                 self._flush_group(self.groups.pop(gk), now)
             for ek, ep in list(self.episodes.items()):
@@ -423,11 +866,22 @@ class Router:
         self._send_due(now)
 
     def _flush_group(self, g, now):
+        if g.code == "CTLUP":                         # v0.5.0: one line for the fleet; box-direct copies not re-sent
+            routed = [b for b in sorted(g.members) if g.members[b].get("via") == "control"]
+            if not routed:
+                return
+            boxes = sorted(g.members)
+            self._enqueue(Msg("\u2705 control acking again on %d box%s (%s) - routine alerts come from control again"
+                              % (len(boxes), "" if len(boxes) == 1 else "es", ", ".join(boxes)), P_HIGH,
+                              ["%s|%s" % (b, g.members[b].get("id")) for b in routed], now, label="ctl-up",
+                              ev={b: self._ets(g.members[b], now) for b in routed}))
+            return
         boxes = self.order(list(g.members))
         ids = ["%s|%s" % (b, g.members[b].get("id")) for b in boxes]
         if len(boxes) == 1:
             rec = g.members[boxes[0]]
-            self._enqueue(Msg(rec.get("text", ""), CODE_PRIO.get(g.code, P_LOW), ids, now, label=g.code))
+            self._enqueue(Msg(rec.get("text", ""), CODE_PRIO.get(g.code, P_LOW), ids, now, label=g.code,
+                              ev={boxes[0]: self._ets(rec, now)}))
             return
         when = et_hm(g.first_ts)
         if g.code == "UP":
@@ -444,7 +898,8 @@ class Router:
             text = ("%d boxes, same alert since %s ET:\n" % (len(boxes), when)) + self._listing(boxes, g.members) + \
                    "\n" + sample.replace(boxes[0], "{SYM}")
         prio = P_CRIT if any(self.open_n(b) for b in boxes) and g.code != "UP" else CODE_PRIO.get(g.code, P_LOW)
-        self._enqueue(Msg(text, prio, ids, now, label="group-" + g.code))
+        self._enqueue(Msg(text, prio, ids, now, label="group-" + g.code,
+                          ev={b: self._ets(g.members[b], now) for b in boxes}))
 
     def _listing(self, boxes, members=None):
         opened = [b for b in boxes if self.open_n(b)]
@@ -535,6 +990,27 @@ class Router:
     def _enqueue(self, m):
         heapq.heappush(self.queue, (m.prio, next(self.seq), m))
 
+    def _oldest_first(self, item, now):
+        """-> the queued entry to send instead of `item`: one holding an OLDER event of a box `item` speaks for (the
+        oldest such, recursively), as long as it is sendable now; else `item`."""
+        seen = set()
+        while True:
+            m = item[2]
+            if not m.ev or id(m) in seen:
+                return item
+            seen.add(id(m))
+            best = None
+            for it in self.queue:
+                o = it[2]
+                if o is m or not o.ev or now < o.not_before:
+                    continue
+                for b, t in m.ev.items():
+                    if b in o.ev and o.ev[b] < t and (best is None or o.ev[b] < best[0]):
+                        best = (o.ev[b], it)
+            if best is None:
+                return item
+            item = best[1]
+
     def pending(self):
         with self.lock:
             return len(self.queue)
@@ -560,7 +1036,10 @@ class Router:
             prio, seq, m = self.queue[0]
             if now < m.not_before:
                 return False
-            heapq.heappop(self.queue)
+            item = self._oldest_first(self.queue[0], now)             # v0.5.0: never newer before older, per box
+            self.queue.remove(item)
+            heapq.heapify(self.queue)
+            prio, seq, m = item
         try:
             verdict, wait, why = self.post(m.text)
         except Exception as e:                                  # noqa: BLE001
@@ -632,7 +1111,11 @@ class Router:
                 with self.lock:
                     self.taken[(box, str(rec.get("id")))] = "routed"
                 continue
-            self.ingest_alert(box, rec, replay=True)
+            self._replaying = True
+            try:
+                self.ingest_alert(box, rec, replay=True)
+            finally:
+                self._replaying = False
             n += 1
         return n
 
@@ -665,7 +1148,9 @@ class Router:
             h = {"ts": round(self.clock(), 3), "healthy": self.healthy(), "queue": self.pending(),
                  "episodes": [{"cause": e.cause, "blind": list(e.blind), "recovered": list(e.recovered)}
                               for e in list(self.episodes.values())],
-                 "followed": sorted(followed), "dropped": self.dropped, "pid": os.getpid()}
+                 "followed": sorted(followed), "dropped": self.dropped, "pid": os.getpid(),
+                 "holds": len(self.holds), "bundle": len(self.bundle),
+                 "investigations": sum(1 for i in list(self.inv.values()) if not i["done"])}
             tmp = os.path.join(self.state_dir, "health.json.tmp")
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(h, fh)
@@ -784,6 +1269,11 @@ def run(dry_run=False, state_dir=None, discover_fn=None, stop=None):
         r.triage = alert_triage.Triage(
             post_status=lambda kind, text, boxes=(), cause="": post_status(kind, text, boxes, cause, state_dir),
             state_dir=state_dir, open_n=r.open_n, log=log)
+        try:                                                    # v0.5.0: read-only follow-ups to critical alerts
+            import alert_investigate
+            r.investigator = alert_investigate.Investigator(log=log)
+        except Exception as e:                                  # noqa: BLE001 - no investigator never stops a page
+            log("no investigator (%s); critical pages go out without a follow-up" % type(e).__name__)
     pg = pager.Pager(out=open(os.devnull, "w"), on_alert=r.ingest_alert, on_alerted=r.ingest_alerted,
                      ack=not dry_run, healthy_fn=r.healthy)
     stop = stop or threading.Event()
