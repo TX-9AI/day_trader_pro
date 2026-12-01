@@ -1,6 +1,25 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/eod_conductor_v2.py — v2.21
+day_trader_pro/eod_conductor_v2.py — v2.22
+v2.22 2026-12-01 — dtp r591 / JOURNAL.1 — THE BOX'S FULL-DAY optionsbot JOURNAL COMES TO CONTROL, AND THE FEED'S JOURNAL
+      AROUND EVERY BLIND (REC-20261130-6 and the cash-readiness row of 2026-11-30; the operator, 2026-11-30: "Yes to all").
+      The full INFO bot log lived only in each box's journald, capped at 200M (CVX 196M used, oldest line 11-09: about
+      three weeks), so it was lost for good on rotation; control had only the ERROR/restart extract. After that extract
+      the same daemon thread (copy_botlogs: it never holds the stop, the takedown still joins it at most BOTLOG_JOIN_S)
+      now (1) reads each box's `journalctl -u optionsbot` for the ET day (epoch bounds, so the box's UTC clock cannot
+      shift the day), redacted with the extract's own sed, gzipped and capped at JOURNAL_MAX_GZ_BYTES on the box,
+      base64 over the ssh's stdout (nothing is written on the box), to ~/reviews/daily_brief/botlogs/<day>/<SYM>.journal.gz;
+      (2) for every BLIND / BLIND_OPEN / REFUSED alert and every RESTART_FEED action of that box in control's triage
+      inbox (data/alert_router/inbox/<day>.jsonl), and every "BOT IS BLIND" line in the journal just copied, reads the
+      feed unit's journal (`journalctl -u candle-feed`, the unit OTV5 deploy/candle-feed.service installs and
+      alert_triage restarts) for FEED_PAD_S (300 s) either side, merged, to <SYM>.feed.log; (3) backfills, oldest
+      first, up to JOURNAL_BACKFILL_MAX trading days of the last JOURNAL_BACKFILL_DAYS a box has no .journal.gz for (a
+      box held, halted mid-copy or down at a close is copied the next night, before journald rotates); (4) prunes
+      .journal.gz / .feed.log older than JOURNAL_KEEP_DAYS (90) days, the extracts and the manifest stay; and skips the
+      copy, saying so, when control has under JOURNAL_MIN_FREE_BYTES free. Each day's journal_manifest.tsv names every
+      box's status, lines, bytes, sha256 and windows. File names avoid *.txt (the readers glob <day>/*.txt). A retired box
+      (config.RETIRED_BOXES, else NVDA AMD META CRM AVGO) is never asked. Read only on the box: journalctl only, no env
+      file, credential or unit file. Gate tests/check_conductor_journal.py J1-J10.
 v2.21 2026-11-23 — dtp r580 / LOCK.1 — THE CLOSE HOLDS THE FLEET LOCK. On 2026-11-23 a wake_and_bake run at 16:12 ET
       (`flock /tmp/claude-fleet.lock ... wake_and_bake.py`) restarted 13 boxes under this close (16:05-16:19). A real
       run (not --dry-run) now takes the same lock, FLEET_LOCK, exclusively before it touches a box and keeps it until
@@ -195,14 +214,18 @@ Run:  python3 eod_conductor_v2.py                 # live
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
+import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
-from datetime import datetime
+import zlib
+from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -212,6 +235,7 @@ import fleet                                                    # noqa: E402
 import instance_registry                                        # noqa: E402
 import ssh_util                                                 # noqa: E402
 import ettime                                            # noqa: E402
+import market_calendar                                         # noqa: E402
 try:
     import notify                                               # noqa: E402
 except Exception:                                               # noqa: BLE001
@@ -568,13 +592,15 @@ def _botlog_write(out_dir: str, sym: str, day: str, res) -> str:
     return p
 
 
-def copy_botlogs(symbols, day, dry: bool, out_dir=None):
-    """v2.18 — start the copy in a daemon thread and return it (None when dry or nothing to copy). Never raises."""
+def copy_botlogs(symbols, day, dry: bool, out_dir=None, journals=True):
+    """v2.18 — start the copy in a daemon thread and return it (None when dry or nothing to copy). Never raises.
+    v2.22: after the extract the same thread copies the full-day journals (copy_journals) unless journals=False."""
     if dry or not symbols:
         return None
     out_dir = out_dir or os.path.join(BOTLOG_DIR, str(day))
 
     def work():
+        boxes = []
         try:
             boxes = [(s, ip) for s, ip, _st in fleet.get_fleet(list(symbols)) if ip]
             res = ssh_util.ssh_map(boxes, botlog_cmd(str(day)), timeout=BOTLOG_BOX_S)
@@ -583,6 +609,12 @@ def copy_botlogs(symbols, day, dry: bool, out_dir=None):
             _log("BOTLOG", f"copied {len(symbols)} box(es) to {out_dir}")
         except Exception as exc:                               # noqa: BLE001
             _log("BOTLOG", f"copy failed: {exc} (the stop goes ahead)")
+        # v2.22 (JOURNAL.1): the full-day journal, the feed around a blind, the backfill and the prune - after the extract
+        if journals and boxes:
+            try:
+                copy_journals(boxes, str(day), os.path.dirname(out_dir))
+            except Exception as exc:                           # noqa: BLE001
+                _log("JOURNAL", f"copy failed: {exc} (the stop goes ahead)")
 
     t = threading.Thread(target=work, name="botlog-copy", daemon=True)
     t.start()
@@ -598,6 +630,274 @@ def finish_botlogs(handle, wait_s=None) -> bool:
         _log("BOTLOG", f"copy still running after {BOTLOG_JOIN_S if wait_s is None else wait_s}s - stopping anyway")
         return False
     return True
+
+
+# ── v2.22 (JOURNAL.1) — THE FULL-DAY optionsbot JOURNAL, AND THE FEED'S JOURNAL AROUND A BLIND ──────────────────────
+JOURNAL_REMOTE_S = 180               # the box-side journalctl's own timeout
+JOURNAL_BOX_S = 240                  # the ssh budget per box for the journal
+JOURNAL_MAX_GZ_BYTES = 8 * 1024 * 1024    # per box and day, cut on the box after gzip (a day is ~1 MB gzipped); bounds
+                                          # control's memory too (9 boxes at once, zero swap)
+JOURNAL_KEEP_DAYS = 90               # .journal.gz / .feed.log older than this many days are pruned (the operator: >= 90)
+JOURNAL_BACKFILL_DAYS = 21           # a missing day this recent is copied at a later close (box journald holds ~3 weeks)
+JOURNAL_BACKFILL_MAX = 5             # ... at most this many days per box a night, oldest first
+JOURNAL_MIN_FREE_BYTES = 1024 ** 3   # control keeps at least 1 GiB free: below it the copy is skipped and said
+FEED_UNIT = "candle-feed"            # OTV5 deploy/candle-feed.service; alert_triage.ACTION_CMD["RESTART_FEED"] restarts it
+FEED_PAD_S = 300                     # the feed journal +- 5 min around each BLIND alert / RESTART_FEED action
+FEED_MAX_WINDOWS = 12                # merged windows per box and day
+FEED_REMOTE_S = 30                   # each window's journalctl timeout
+FEED_BOX_S = 120                     # the ssh budget per box for the feed windows
+FEED_MAX_BYTES = 512 * 1024          # per box and day, cut on the box
+JOURNAL_RETIRED = ("NVDA", "AMD", "META", "CRM", "AVGO")   # retired 2026-11-27; config.RETIRED_BOXES when it exists
+INBOX_DIR = os.path.join(config.DATA_DIR, "alert_router", "inbox")   # alert_triage writes <ET day>.jsonl here
+BLIND_TYPES = ("BLIND", "BLIND_OPEN", "REFUSED")           # alert_triage.classify's blind episode types
+JOURNAL_MANIFEST = "journal_manifest.tsv"
+MANIFEST_COLS = ("sym", "status", "lines", "gz_bytes", "sha256", "feed", "copied", "note")
+_JOURNAL_RX = re.compile(r"== JOURNAL BEGIN\n([A-Za-z0-9+/=]*)\n== JOURNAL END")
+_ISO_RX = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}) ")
+
+
+def _retired() -> set:
+    return {str(s).upper() for s in (getattr(config, "RETIRED_BOXES", None) or ())} | set(JOURNAL_RETIRED)
+
+
+def _day_epochs(day: str) -> tuple:
+    a, b = ettime.et_bounds(day, day)
+    return int(a), int(b) - 1
+
+
+def journal_cmd(day: str) -> str:
+    """The ONE box command for a day's full optionsbot journal: read only (journalctl), redacted, gzipped, capped, and
+    base64 between two marker lines on stdout. journalctl's own exit code goes to stderr as JOURNAL_RC=<n>."""
+    t0, t1 = _day_epochs(re.sub(r"[^0-9-]", "", str(day))[:10])
+    return ("{ { TZ=America/New_York timeout " + str(JOURNAL_REMOTE_S) + " nice -n 10 journalctl -u optionsbot "
+            "--since @%d --until @%d --no-pager -o short-iso 2>/dev/null; echo \"JOURNAL_RC=$?\" >&2; } | "
+            % (t0, t1) + _BOTLOG_REDACT + " | gzip -6 -c | head -c " + str(JOURNAL_MAX_GZ_BYTES)
+            + " | { echo '== JOURNAL BEGIN'; base64 -w 0; echo; echo '== JOURNAL END'; }; }")
+
+
+def feed_cmd(windows) -> str:
+    """The ONE box command for the feed unit's journal in each [a, b] epoch window, redacted and capped."""
+    parts = []
+    for a, b in windows:
+        parts.append("echo '== %s journal %s .. %s'; TZ=America/New_York timeout %d nice -n 10 journalctl -u %s "
+                     "--since @%d --until @%d --no-pager -o short-iso 2>/dev/null | %s"
+                     % (FEED_UNIT, ettime.stamp_et(a)[11:], ettime.stamp_et(b)[11:], FEED_REMOTE_S, FEED_UNIT,
+                        int(a), int(b), _BOTLOG_REDACT))
+    return "{ " + "; ".join(parts) + "; } 2>/dev/null | head -c " + str(FEED_MAX_BYTES)
+
+
+def scan_journal(gz: bytes) -> tuple:
+    """-> (lines, [(epoch, label)] its "BOT IS BLIND" lines), streamed in 1 MiB pieces (never the whole day in memory);
+    a cut tail (a capped stream ends mid-member) is read as far as it goes."""
+    n, blinds, tail = 0, [], b""
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    buf = gz
+    try:
+        while True:
+            chunk = d.decompress(buf, 1 << 20)
+            buf = d.unconsumed_tail
+            if not chunk:
+                break
+            data = tail + chunk
+            cut = data.rfind(b"\n") + 1
+            done, tail = data[:cut], data[cut:]
+            n += done.count(b"\n")
+            if b"BOT IS BLIND" in done:
+                blinds += journal_blinds(done.decode("utf-8", errors="replace"))
+    except zlib.error:
+        pass
+    return n, blinds
+
+
+def inbox_events(day: str, sym: str, inbox_dir=None) -> list:
+    """[(epoch, label)] the box's BLIND-type alerts and RESTART_FEED actions in control's triage inbox for `day`."""
+    out = []
+    try:
+        fh = open(os.path.join(inbox_dir or INBOX_DIR, f"{day}.jsonl"), encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    with fh:
+        for ln in fh:
+            try:
+                r = json.loads(ln)
+                if str(r.get("box") or "").upper() != sym.upper():
+                    continue
+                if r.get("kind") == "event" and r.get("type") in BLIND_TYPES:
+                    out.append((float(r["ts"]), f"{r.get('type')} alert"))
+                elif r.get("kind") == "action" and r.get("action") == "RESTART_FEED":
+                    out.append((float(r["ts"]), "RESTART_FEED " + str(r.get("result") or "")[:24].strip()))
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+    return out
+
+
+def journal_blinds(text: str) -> list:
+    """[(epoch, label)] every "BOT IS BLIND" line of a short-iso journal."""
+    out = []
+    for ln in text.splitlines():
+        if "BOT IS BLIND" not in ln:
+            continue
+        m = _ISO_RX.match(ln)
+        if m:
+            try:
+                out.append((datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S%z").timestamp(), "BOT IS BLIND (journal)"))
+            except ValueError:
+                continue
+    return out
+
+
+def feed_windows(events) -> list:
+    """Merged [a, b] windows FEED_PAD_S either side of each event, oldest first, at most FEED_MAX_WINDOWS."""
+    w = []
+    for t, _lab in sorted(events):
+        a, b = int(t) - FEED_PAD_S, int(t) + FEED_PAD_S
+        if w and a <= w[-1][1]:
+            w[-1][1] = max(w[-1][1], b)
+        else:
+            w.append([a, b])
+    return [tuple(x) for x in w[:FEED_MAX_WINDOWS]]
+
+
+def _manifest_update(day_dir: str, rows: dict) -> None:
+    """Merge {sym: {col: value}} into <day_dir>/journal_manifest.tsv (one row per box; rewritten atomically)."""
+    p = os.path.join(day_dir, JOURNAL_MANIFEST)
+    have = {}
+    try:
+        for ln in open(p, encoding="utf-8").read().splitlines()[1:]:
+            f = ln.split("\t")
+            if f and f[0]:
+                have[f[0]] = dict(zip(MANIFEST_COLS, f))
+    except OSError:
+        pass
+    for sym, r in rows.items():
+        have[sym] = dict(have.get(sym, {}), sym=sym, **r)
+    os.makedirs(day_dir, exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("\t".join(MANIFEST_COLS) + "\n")
+        for sym in sorted(have):
+            fh.write("\t".join(str(have[sym].get(c, "")).replace("\t", " ").replace("\n", " ")
+                               for c in MANIFEST_COLS) + "\n")
+    os.replace(tmp, p)
+
+
+def _write_atomic(p: str, data: bytes) -> None:
+    tmp = p + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, p)
+
+
+def copy_journal_day(boxes, day: str, root: str, inbox_dir=None) -> dict:
+    """One day: each box's full optionsbot journal to <root>/<day>/<SYM>.journal.gz, then the feed unit's journal around
+    that box's blinds to <SYM>.feed.log; the manifest names every box. -> {sym: status}."""
+    day_dir = os.path.join(root, day)
+    os.makedirs(day_dir, exist_ok=True)
+    stamp = ettime.now_et().strftime("%Y-%m-%d %H:%M ET")
+    res = ssh_util.ssh_map(boxes, journal_cmd(day), timeout=JOURNAL_BOX_S)
+    rows, blinds = {}, {}
+    for s, _ip in boxes:
+        rc, out, err = res.get(s) or (255, "", "no answer")
+        m = _JOURNAL_RX.search(out or "") if rc == 0 else None
+        if not m:
+            rows[s] = dict(status="NOT READ", lines="", gz_bytes="", sha256="", feed="", copied=stamp,
+                           note=(f"ssh rc={rc} " + (err or "").strip()[:100]) if rc else "no journal payload")
+            continue
+        try:
+            gz = base64.b64decode(m.group(1), validate=True)
+        except ValueError:
+            rows[s] = dict(status="NOT READ", lines="", gz_bytes="", sha256="", feed="", copied=stamp,
+                           note="bad base64")
+            continue
+        jrc = re.search(r"JOURNAL_RC=(\d+)", err or "")
+        jrc = int(jrc.group(1)) if jrc else None
+        nlines, blinds[s] = scan_journal(gz)
+        status = ("truncated" if len(gz) >= JOURNAL_MAX_GZ_BYTES
+                  else "partial" if jrc not in (0, 1, None) else "ok")
+        _write_atomic(os.path.join(day_dir, f"{s}.journal.gz"), gz)
+        rows[s] = dict(status=status, lines=nlines, gz_bytes=len(gz),
+                       sha256=hashlib.sha256(gz).hexdigest()[:16], feed="none", copied=stamp,
+                       note=(f"journalctl rc={jrc}" if jrc not in (0, None) else ""))
+    # the feed unit's journal around each blind: control's inbox and the journal's own BOT IS BLIND lines
+    want = {}
+    for s, ip in boxes:
+        ev = inbox_events(day, s, inbox_dir) + blinds.get(s, [])
+        if ev:
+            want[s] = (ip, ev, feed_windows(ev))
+    for s, (ip, ev, win) in want.items():
+        fr = ssh_util.ssh_map([(s, ip)], feed_cmd(win), timeout=FEED_BOX_S).get(s) or (255, "", "no answer")
+        names = ", ".join(f"{lab} {ettime.stamp_et(t)[11:16]}" for t, lab in sorted(ev))
+        if fr[0] != 0:
+            body = f"# {s} {day} {FEED_UNIT} journal NOT READ: ssh rc={fr[0]} {(fr[2] or '').strip()[:120]} ({names})\n"
+            rows.setdefault(s, {})["feed"] = "NOT READ"
+        else:
+            body = (f"# {s} {day} {FEED_UNIT} journal, {FEED_PAD_S} s either side of: {names} "
+                    f"({len(win)} window(s); eod_conductor_v2, {stamp}; at most {FEED_MAX_BYTES} bytes, secrets redacted)\n"
+                    + (fr[1] or ""))
+            rows.setdefault(s, {})["feed"] = f"{len(win)} window(s)"
+        _write_atomic(os.path.join(day_dir, f"{s}.feed.log"), body.encode("utf-8"))
+    _manifest_update(day_dir, rows)
+    return {s: r.get("status", "") for s, r in rows.items()}
+
+
+def backfill_days(root: str, sym: str, today: str) -> list:
+    """Trading days of the last JOURNAL_BACKFILL_DAYS before `today` with no <SYM>.journal.gz, oldest first, capped."""
+    t = date.fromisoformat(today)
+    out = []
+    for i in range(JOURNAL_BACKFILL_DAYS, 0, -1):
+        d = t - timedelta(days=i)
+        if market_calendar.is_trading_day(d) and not os.path.exists(os.path.join(root, d.isoformat(),
+                                                                                f"{sym}.journal.gz")):
+            out.append(d.isoformat())
+    return out[:JOURNAL_BACKFILL_MAX]
+
+
+def prune_journals(root: str, today: str, keep_days=None) -> list:
+    """Remove .journal.gz / .feed.log in day folders more than keep_days (JOURNAL_KEEP_DAYS) before `today`.
+    The extracts (<SYM>.txt) and the manifests stay. -> the paths removed."""
+    cut = date.fromisoformat(today) - timedelta(days=JOURNAL_KEEP_DAYS if keep_days is None else keep_days)
+    gone = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return gone
+    for n in names:
+        if not re.match(r"^\d{4}-\d\d-\d\d$", n) or date.fromisoformat(n) >= cut:
+            continue
+        d = os.path.join(root, n)
+        for fn in os.listdir(d):
+            if fn.endswith(".journal.gz") or fn.endswith(".feed.log"):
+                os.remove(os.path.join(d, fn))
+                gone.append(os.path.join(d, fn))
+    return gone
+
+
+def copy_journals(boxes, day: str, root: str, inbox_dir=None) -> dict:
+    """v2.22 — prune, check control's free disk, copy `day` for every box, then the backfill. -> {day: {sym: status}}."""
+    boxes = [(s, ip) for s, ip in boxes if ip and str(s).upper() not in _retired()]
+    if not boxes:
+        return {}
+    gone = prune_journals(root, day)
+    if gone:
+        _log("JOURNAL", f"pruned {len(gone)} file(s) older than {JOURNAL_KEEP_DAYS} days")
+    os.makedirs(os.path.join(root, day), exist_ok=True)
+    free = shutil.disk_usage(root).free
+    if free < JOURNAL_MIN_FREE_BYTES:
+        _log("JOURNAL", f"SKIPPED: control has {free // 2**20} MiB free (< {JOURNAL_MIN_FREE_BYTES // 2**20} MiB)")
+        _manifest_update(os.path.join(root, day), {s: dict(status="SKIPPED", note=f"control disk free {free // 2**20} MiB",
+                                                           copied=ettime.now_et().strftime("%Y-%m-%d %H:%M ET"))
+                                                   for s, _ip in boxes})
+        return {day: {s: "SKIPPED" for s, _ip in boxes}}
+    done = {day: copy_journal_day(boxes, day, root, inbox_dir)}
+    _log("JOURNAL", f"{day}: " + ", ".join(f"{s} {st}" for s, st in sorted(done[day].items())))
+    due = {}
+    for s, ip in boxes:
+        for d in backfill_days(root, s, day):
+            due.setdefault(d, []).append((s, ip))
+    for d in sorted(due):
+        done[d] = copy_journal_day(due[d], d, root, inbox_dir)
+        _log("JOURNAL", f"backfill {d}: " + ", ".join(f"{s} {st}" for s, st in sorted(done[d].items())))
+    return done
 
 
 def stop_services(ok: list, dry: bool) -> dict:

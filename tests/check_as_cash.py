@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_as_cash.py  v1.4
+day_trader_pro/tests/check_as_cash.py  v1.5
+v1.5  2026-12-01  dtp r591 / MODE.1 — NEW A12-A13: a trade is booked by the mode in force at its ENTRY (review_kit v1.9),
+      not the day's last Service mode line (REC-20261130-4: NFLX, UNH and CVX restarted LIVE at 16:00 ET on 11-30 after a
+      paper session and read as cash boxes for 11-30). A1-A11 unchanged. A12 and A13 BORN RED on d615204 (r590).
 v1.4  2026-11-24  dtp r584 / RECS.1 — A9 reads the daily recap prompt's own version (v1.11: the recommendations for
       the PDF's last section). Same checks otherwise.
 v1.3  2026-11-24  dtp r583 / CASHBOOK.3 — A9 reads the daily recap prompt's own version (v1.10: C5 beside C1-C4). Same
@@ -54,6 +57,16 @@ v1.0  2026-11-22  dtp r578 / CAP.11 (control's half of OTV5 r151) — new. THE R
       trade CSV readers pick the extract up beside the file (modes_for_file); on 12-07 (QQQ live, only an OGAP paper
       trade) the daily recap's As cash block names it and the daily brief's QQQ row is gone (cash only) while OGAP's
       paper row sits beside
+  A12 (v1.5) A MID-DAY MODE FLIP: on one day CVX runs PAPER and restarts LIVE after the close (its paper trade is
+      HEADLINE, the box's session mode PAPER), NFLX flips PAPER -> LIVE at 11:00 ET (a paper row at 10:00 HEADLINE, one at
+      11:30 PAPER_ON_CASH, the session LIVE), UNH flips LIVE -> PAPER at 12:00 (its 10:00 cash row stays cash, a paper
+      row at 13:00 HEADLINE), SOFI's timeline says PAPER but a cash row opened at 10:00 makes that segment cash (its
+      10:30 paper row PAPER_ON_CASH), a row with no entry_time keeps the day rule; box_modes gives the session mode
+      and the timeline; the CSV readers (modes_for_file / _csv_rows), the daily recap's As cash block and saturday_long's
+      cash days (so each symbol's cash start) follow
+  A13 (v1.5) THE 2026-11-30 SHAPE: QQQ LIVE from 09:15; NFLX, UNH and CVX PAPER from 09:15 and LIVE from 16:00 ET; CVX's
+      +$24.00 paper Runaway at 10:25 ET is HEADLINE (paper rows on a cash box: none) and saturday_long's cash start is
+      11-30 for QQQ and 12-01 (their next LIVE session) for NFLX, UNH and CVX
 BORN RED on 9014b1f (r577): A1-A9, A11 (no split, no after_cap column, no breaker file, no extras); A10 red until OTV5 r151
 lands - so OTV5 r151 lands FIRST.
 Run:  python3 tests/check_as_cash.py
@@ -71,7 +84,7 @@ TOOLS = os.path.join(ROOT, "tools")
 sys.path.insert(0, TOOLS)
 sys.path.insert(0, ROOT)
 FAILS, RAN = [], []
-ALL = ("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11")
+ALL = ("A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11", "A12", "A13")
 OTV5 = os.path.expanduser(os.environ.get("DTP_CONTROL_REPO", "~/OTV5"))
 BRIEF_PY = "/home/ubuntu/venvs/daily_brief/bin/python"
 R577_COLS = ["sym", "trade_id", "strategy", "direction", "contracts", "entry_premium", "exit_premium", "pnl_usd",
@@ -459,6 +472,96 @@ def main():
         except Exception as e:                                   # noqa: BLE001
             import traceback
             ck("A11", False, "%s: %s %s" % (type(e).__name__, e, traceback.format_exc()[-500:]))
+
+        # ── A12 a mid-day mode flip (v1.5) ──
+        try:
+            D12 = "2026-12-02"
+            root = os.path.join(tmp, "a12")
+            bl = os.path.join(root, "daily_brief", "botlogs", D12)
+            os.makedirs(bl)
+            os.makedirs(os.path.join(root, "trades"))
+            sv = lambda hms, mode, sym: "%s %s [INFO ] __main__: Service mode: %s | %s | risk=$1500/trade\n" % (  # noqa: E731
+                D12, hms, mode, sym)
+            # box clock = UTC: 14:15 = 09:15 ET, 16:00 = 11:00 ET, 17:00 = 12:00 ET, 21:00:15 = 16:00:15 ET
+            open(os.path.join(bl, "CVX.txt"), "w").write(sv("14:15:30", "PAPER", "CVX") + sv("21:00:15", "LIVE", "CVX"))
+            open(os.path.join(bl, "NFLX.txt"), "w").write(sv("14:15:29", "PAPER", "NFLX") + sv("16:00:05", "LIVE", "NFLX"))
+            open(os.path.join(bl, "UNH.txt"), "w").write(sv("14:15:31", "LIVE", "UNH") + sv("17:00:05", "PAPER", "UNH"))
+            open(os.path.join(bl, "SOFI.txt"), "w").write(sv("14:15:31", "PAPER", "SOFI"))
+            md = K.box_modes(D12, os.path.join(root, "daily_brief", "botlogs"))
+            et = lambda hm: D12 + "T%s:00-05:00" % hm                                        # noqa: E731
+            rows = [dict(sym="CVX", paper_trade="1", entry_time=et("10:25")),
+                    dict(sym="NFLX", paper_trade="1", entry_time=et("10:00")),
+                    dict(sym="NFLX", paper_trade="1", entry_time=et("11:30")),
+                    dict(sym="UNH", paper_trade="0", entry_time=et("10:00")),
+                    dict(sym="UNH", paper_trade="1", entry_time=et("13:00")),
+                    dict(sym="SOFI", paper_trade="0", entry_time=et("10:00")),
+                    dict(sym="SOFI", paper_trade="1", entry_time=et("10:30")),
+                    dict(sym="CVX", paper_trade="1")]
+            got = K.split(rows, modes=md)
+            want = [K.HEADLINE, K.HEADLINE, K.PAPER_ON_CASH, K.HEADLINE, K.HEADLINE, K.HEADLINE, K.PAPER_ON_CASH,
+                    K.HEADLINE]
+            tl = {k: [m for _t, m in v] for k, v in getattr(md, "timeline", {}).items()}
+            with open(os.path.join(root, "trades", D12 + ".csv"), "w", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=R577_COLS + ["paper_trade", "after_cap"])
+                w.writeheader()
+                for i, (sym, hm, pnl, pt) in enumerate((("CVX", "10:25", 24.0, 1), ("NFLX", "10:00", 50.0, 1),
+                                                         ("NFLX", "11:30", -30.0, 1))):
+                    w.writerow(dict(sym=sym, trade_id="t%d" % i, strategy="RunawayContinuation", direction="short",
+                                    contracts=1, entry_premium=2.3, exit_premium=2.4, pnl_usd=pnl, entry_time=et(hm),
+                                    exit_time=et("15:00"), exit_reason="x", fee="1.00", paper_trade=pt))
+            books = [r["_book"] for r in K._csv_rows(os.path.join(root, "trades", D12 + ".csv"))]
+            import daily_recap as DR
+            ctx = "\n".join(DR.as_cash_lines(D12, os.path.join(root, "trades")))
+            import saturday_long as SL
+            cd = SL.cash_days(D12, D12, root, [])
+            ok = (dict(md) == {"CVX": "PAPER", "NFLX": "LIVE", "UNH": "LIVE", "SOFI": "PAPER"}
+                  and tl == {"CVX": ["PAPER", "LIVE"], "NFLX": ["PAPER", "LIVE"], "UNH": ["LIVE", "PAPER"],
+                             "SOFI": ["PAPER"]}
+                  and got == want and books == [K.HEADLINE, K.HEADLINE, K.PAPER_ON_CASH]
+                  and "paper rows on a cash box (OGAP's own line, never a cash figure): n 1, -$30.00 at the mark "
+                      "(NFLX RunawayContinuation)" in ctx
+                  and cd == {"NFLX": [D12], "UNH": [D12]})
+            ck("A12", ok, "modes=%s timeline=%s split=%s csv=%s cash_days=%s ctx=%s" % (
+                dict(md), tl, got, books, cd, ctx.replace("\n", " | ")[:300]))
+        except Exception as e:                                   # noqa: BLE001
+            import traceback
+            ck("A12", False, "%s: %s %s" % (type(e).__name__, e, traceback.format_exc()[-500:]))
+
+        # ── A13 the 2026-11-30 shape (v1.5) ──
+        try:
+            root = os.path.join(tmp, "a13")
+            os.makedirs(os.path.join(root, "trades"))
+            for day, lines in (("2026-11-30", {"QQQ": [("14:15:29", "LIVE")],
+                                               "NFLX": [("14:15:29", "PAPER"), ("21:00:53", "LIVE")],
+                                               "UNH": [("14:15:31", "PAPER"), ("21:00:36", "LIVE")],
+                                               "CVX": [("14:15:30", "PAPER"), ("21:00:15", "LIVE")]}),
+                               ("2026-12-01", {s: [("14:15:30", "LIVE")] for s in ("QQQ", "NFLX", "UNH", "CVX")})):
+                bl = os.path.join(root, "daily_brief", "botlogs", day)
+                os.makedirs(bl)
+                for sym, ls in lines.items():
+                    open(os.path.join(bl, sym + ".txt"), "w").write("".join(
+                        "%s %s [INFO ] __main__: Service mode: %s | %s | risk=$1500/trade\n" % (day, hms, m, sym)
+                        for hms, m in ls))
+            with open(os.path.join(root, "trades", "2026-11-30.csv"), "w", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=R577_COLS + ["paper_trade", "after_cap"])
+                w.writeheader()
+                w.writerow(dict(sym="CVX", trade_id="185d9788", strategy="RunawayContinuation", direction="short",
+                                contracts=6, entry_premium=2.32, exit_premium=2.36, pnl_usd=24.0,
+                                entry_time="2026-11-30T15:25:18.208272+00:00",
+                                exit_time="2026-11-30T15:31:03.938918+00:00", exit_reason="x", fee="7.48891",
+                                paper_trade=1))
+            books = [r["_book"] for r in K._csv_rows(os.path.join(root, "trades", "2026-11-30.csv"))]
+            import daily_recap as DR
+            ctx = "\n".join(DR.as_cash_lines("2026-11-30", os.path.join(root, "trades")))
+            import saturday_long as SL
+            cd = SL.cash_days("2026-11-30", "2026-12-04", root, [])
+            starts = {s: d[0] for s, d in cd.items()}
+            ok = (books == [K.HEADLINE] and "paper rows on a cash box (OGAP's own line, never a cash figure): none" in ctx
+                  and starts == {"QQQ": "2026-11-30", "NFLX": "2026-12-01", "UNH": "2026-12-01", "CVX": "2026-12-01"})
+            ck("A13", ok, "csv=%s starts=%s ctx=%s" % (books, starts, ctx.replace("\n", " | ")[:300]))
+        except Exception as e:                                   # noqa: BLE001
+            import traceback
+            ck("A13", False, "%s: %s %s" % (type(e).__name__, e, traceback.format_exc()[-500:]))
 
         # ── A10 the OTV5 tree writes these names ──
         try:

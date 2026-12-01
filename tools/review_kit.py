@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/review_kit.py — v1.8
+day_trader_pro/tools/review_kit.py — v1.9
+v1.9  2026-12-01  dtp r591 / MODE.1 — A TRADE IS BOOKED BY THE MODE IN FORCE AT ITS ENTRY, NOT THE DAY'S LAST MODE LINE
+      (REC-20261130-4; the operator, 2026-11-30: "Yes to all"). On 2026-11-30 NFLX, UNH and CVX ran PAPER all session and
+      were restarted LIVE at 16:00 ET for 12-01; box_modes took the day's LAST "Service mode" line, so the three read as
+      cash boxes for 11-30: CVX's +$24.00 paper Runaway (PAPER-1BC90E50) went to paper-on-cash instead of the headline,
+      and their cash start read 11-30, not 12-01. box_modes now returns a Modes dict: {SYM: the SESSION's mode} - LIVE
+      when a LIVE line was in force at any moment of the regular session (09:30 ET to the close, 13:00 on a half day),
+      else PAPER; a box whose only start lines come after the close is absent - and Modes.timeline {SYM: [(epoch,
+      mode)]}, every timestamped Service mode line of the day (else the "OptionsBot [MODE] STARTED" markers), read at
+      the box clock (UTC: the extract's "14:15:30" carries the alert ts of 14:15:30 UTC). split() books each paper row by
+      the line in force at its entry_time: LIVE -> PAPER_ON_CASH, PAPER -> as before (HEADLINE / AFTER_CAP); a cash row
+      makes its own segment (the stretch between two mode lines) cash, so a missing restart line can never put a paper row
+      beside a cash fill into the headline. A row with no entry_time, before the day's first line, or a box with no
+      timestamped line, keeps the day rule (the session mode, else a cash row that day). Readers unchanged: the daily
+      recap's as-cash block, saturday_long 2A (its cash days and so each symbol's cash start), the C1-C5 books, runaway_watch,
+      weekly_facts and daily_brief all call split / box_modes. Gate tests/check_as_cash.py v1.5 A12-A13.
 v1.8  2026-11-23  dtp r581 / REFUSE.1 — A FIRE THAT DID NOT TRADE SAYS WHY. The 11-23 review read the refused fires as
       possible fill failures: OTV5 opens a plan TRIGGERED at each fire, an entry the bot refuses links no trade, the next
       fire closes it "superseded — never filled", and the last of a chain stays TRIGGERED (QQQ cfe099c9 09:53:48, SPX
@@ -106,14 +121,17 @@ SUBCOMMANDS (every one reads only; the CSV writers REPLACE the day's rows, so a 
 
 NEVER: a box read, a wake, an S3 write, a network call except the S3 reads in `trades` and `refusals`, or a fee inside EV.
 """
+import bisect
 import csv
 import glob
 import json
 import os
 import random
+import re
 import statistics as st
 import sys
 from datetime import date, datetime, time, timedelta
+from datetime import timezone
 from zoneinfo import ZoneInfo
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -169,33 +187,103 @@ def is_after_cap(r):
     return _truthy(r.get("after_cap"))
 
 
+class Modes(dict):
+    """v1.9 (MODE.1) - {SYM: the session's mode} with .timeline {SYM: [(epoch, mode)]} (box_modes). A plain dict passed
+    as `modes` (a caller's own day map) has no timeline and keeps the day rule."""
+
+    def __init__(self, *a, timeline=None, **k):
+        super().__init__(*a, **k)
+        self.timeline = timeline or {}
+
+
+_LINE_TS = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
+BOX_CLOCK = timezone.utc          # v1.9: the boxes log at UTC (bot.log 14:15:30 = the alert's ts 1796048130, 09:15 ET)
+SESSION_OPEN = time(9, 30)
+
+
+def _line_epoch(ln):
+    m = _LINE_TS.match(ln)
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=BOX_CLOCK).timestamp()
+    except ValueError:
+        return None
+
+
+def entry_epoch(r):
+    """v1.9: a row's entry_time as an epoch (an ISO stamp; one with no offset is UTC, the warehouse's), else None."""
+    v = str(r.get("entry_time") or "").strip()
+    if not v:
+        return None
+    try:
+        t = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def session_mode(timeline, day):
+    """v1.9: LIVE if a LIVE line was in force at any moment of `day`'s regular session, PAPER if only PAPER was, None
+    when no line was in force before the close (the box started after it)."""
+    d = date.fromisoformat(str(day)[:10])
+    t_open = datetime.combine(d, SESSION_OPEN, ET).timestamp()
+    t_close = close_et(d).timestamp()
+    seen = set()
+    for t, mode in timeline:
+        if t <= t_open:
+            seen = {mode}                        # the line in force at the open (a later one before it replaces it)
+        elif t < t_close:
+            seen.add(mode)
+    return "LIVE" if "LIVE" in seen else ("PAPER" if seen else None)
+
+
 def box_modes(day, botlogs=None):
-    """v1.7 (CAP.11) - {SYM: "LIVE" | "PAPER"} for `day` from the conductor's bot-log extracts
-    (~/reviews/daily_brief/botlogs/DAY/SYM.txt, eod_conductor_v2 v2.20): the LAST "Service mode: LIVE|PAPER" line of
-    the day, else the last "OptionsBot [LIVE|PAPER] STARTED" marker. A box with neither (no extract, NOT READ, no start
-    that day) is absent: split then falls back to the presence of a cash row. Never raises."""
+    """v1.7 (CAP.11), v1.9 (MODE.1) - Modes {SYM: "LIVE" | "PAPER"} for `day` from the conductor's bot-log extracts
+    (~/reviews/daily_brief/botlogs/DAY/SYM.txt, eod_conductor_v2 v2.20), with .timeline {SYM: [(epoch, mode)]}: the
+    day's "Service mode: LIVE|PAPER" lines, else its "OptionsBot [LIVE|PAPER] STARTED" markers. The day's value is the
+    SESSION's mode (session_mode: LIVE when LIVE was in force at any moment of the regular session); lines with no
+    timestamp keep v1.7's rule (the last line). A box with neither (no extract, NOT READ, no start that day, or only
+    starts after the close) is absent: split then falls back to the presence of a cash row. Never raises."""
     d = os.path.join(botlogs or os.path.join(REVIEWS, "daily_brief", "botlogs"), str(day))
-    out = {}
+    out, tls = {}, {}
     try:
         names = sorted(os.listdir(d))
     except OSError:
-        return out
+        return Modes()
     for fn in names:
         if not fn.endswith(".txt"):
             continue
         svc = start = None
+        svc_tl, start_tl = [], []
         try:
             for ln in open(os.path.join(d, fn), encoding="utf-8", errors="replace"):
                 for mode in ("LIVE", "PAPER"):
                     if ": Service mode: %s " % mode in ln or ln.rstrip().endswith(": Service mode: %s" % mode):
                         svc = mode
+                        t = _line_epoch(ln)
+                        if t is not None:
+                            svc_tl.append((t, mode))
                     if "OptionsBot [%s] STARTED" % mode in ln:
                         start = mode
+                        t = _line_epoch(ln)
+                        if t is not None:
+                            start_tl.append((t, mode))
         except OSError:
             continue
-        if svc or start:
-            out[fn[:-4].upper()] = svc or start
-    return out
+        sym = fn[:-4].upper()
+        tl = sorted(svc_tl) if svc else sorted(start_tl)
+        if tl:
+            tls[sym] = tl
+            try:
+                m = session_mode(tl, day)
+            except ValueError:
+                m = svc or start
+            if m:
+                out[sym] = m
+        elif svc or start:
+            out[sym] = svc or start
+    return Modes(out, timeline=tls)
 
 
 def modes_for_file(path):
@@ -210,15 +298,34 @@ def split(rows, sym_key="sym", day_of=None, modes=None):
     on a CASH box's day (OGAP's paper beside or instead of a cash box's trades), else AFTER_CAP for a row tagged
     after_cap, else HEADLINE. A box is a cash box that day when `modes` ({SYM: LIVE|PAPER}, box_modes: the day's own
     start lines, so a cash box that traded nothing still counts) says LIVE, or when it has a cash row that day (the
-    fallback, and always decisive). `day_of(row)` gives the day (default: one day, every row)."""
+    fallback, and always decisive). `day_of(row)` gives the day (default: one day, every row).
+    v1.9 (MODE.1): when `modes` carries a timeline (box_modes) and the row an entry_time at or after the box's first
+    line that day, the row's own segment decides instead: the line in force at its entry says LIVE, or a cash row was
+    opened in the same segment."""
     day_of = day_of or (lambda r: "")
     live = {str(k).upper() for k, v in (modes or {}).items() if str(v).upper() == "LIVE"}
     cash = {(str(r.get(sym_key) or "").upper(), day_of(r)) for r in rows if not is_paper(r)}
     cash |= {(str(r.get(sym_key) or "").upper(), day_of(r)) for r in rows
              if str(r.get(sym_key) or "").upper() in live}
+    # v1.9 (MODE.1): the mode in force at each row's entry - the segment (index of the last timestamped line at or
+    # before the entry) of that box's timeline; None keeps the day rule above
+    tl = getattr(modes, "timeline", None) or {}
+    keys = {s: [t for t, _m in v] for s, v in tl.items()}
+
+    def seg(r):
+        sym = str(r.get(sym_key) or "").upper()
+        t = entry_epoch(r) if sym in tl else None
+        i = bisect.bisect_right(keys[sym], t) - 1 if t is not None else -1
+        return (sym, i) if i >= 0 else None
+    segs = [seg(r) for r in rows]
+    cash_seg = {g for r, g in zip(rows, segs) if g is not None and not is_paper(r)}
     out = []
-    for r in rows:
-        if is_paper(r) and (str(r.get(sym_key) or "").upper(), day_of(r)) in cash:
+    for r, g in zip(rows, segs):
+        if g is not None:
+            on_cash = tl[g[0]][g[1]][1] == "LIVE" or g in cash_seg
+        else:
+            on_cash = (str(r.get(sym_key) or "").upper(), day_of(r)) in cash
+        if is_paper(r) and on_cash:
             out.append(PAPER_ON_CASH)
         elif is_after_cap(r):
             out.append(AFTER_CAP)
