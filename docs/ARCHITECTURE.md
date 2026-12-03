@@ -1,4 +1,7 @@
-# day_trader_pro/docs/ARCHITECTURE.md — v1.1 — 2026-11-08 (body: the 2026-07-29 snapshot)
+# day_trader_pro/docs/ARCHITECTURE.md — v1.2 — 2026-11-27 (body: the 2026-07-29 snapshot)
+
+> v1.2 · 2026-11-27 · dtp r593 / FLEETCUT.1 — the fleet line reads 9 boxes: NVDA, AMD, META, CRM and AVGO were retired
+> 2026-11-27 (the operator terminates the instances); their history is kept (config.RETIRED_BOXES).
 
 > ⚠️ **SNAPSHOT BANNER (v1.1, dtp r531, Saturday brief 11-07 §4 item 9).** Sections 1-6 below are the **2026-07-29**
 > design note, kept as written because its seams-and-outage lesson still holds. Its layout is not today's: there is no
@@ -12,7 +15,7 @@
 >     ~/market-brief/        reporter                 (github.com/TX-9AI/market_brief_v1)
 >     ~/reviews/             nightly reviews, Saturday briefs, studies (not a repo)
 >
-> **The fleet:** 14 boxes (AMD AMZN AVGO CRM CVX GOOGL META NFLX NVDA QQQ SOFI SPX TSLA UNH), one engine (OTV5), each
+> **The fleet:** 9 boxes (AMZN CVX GOOGL NFLX QQQ SOFI SPX TSLA UNH; NVDA AMD META CRM AVGO retired 2026-11-27), one engine (OTV5), each
 > with the checkout at `~/options-trader` (no suffix) on its own box; control drives them over ssh (`fleet.py`) and
 > the instance map. The S3 warehouse is the durable copy (`docs/WAREHOUSE_MAP.md`).
 

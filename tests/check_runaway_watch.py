@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_runaway_watch.py — v1.0
+day_trader_pro/tests/check_runaway_watch.py — v1.1
+v1.1  2026-11-27  dtp r593 / FLEETCUT.1 — tools/runaway_watch.py v1.2: a watch-list symbol whose box is retired
+      (config.RETIRED_BOXES; NVDA, AMD and META all were, 2026-11-27) reads RETIRED. W10's allowed imports gain
+      config (a dtp module: RETIRED_BOXES). NEW W11 (below).
 v1.0  2026-11-22  dtp r575 / RWATCH.1 — new. tools/runaway_watch.py v1.0, the one scorer of the Runaway equity watch
       list frozen in ~/reviews/runaway_watch_20261122/WATCH.md (the operator, 2026-11-22: "I would keep any poor
       performers on runaway on notice to potentially be cut"; "Can you put a trend bar for runaway on the equities to
@@ -22,6 +25,12 @@ v1.0  2026-11-22  dtp r575 / RWATCH.1 — new. tools/runaway_watch.py v1.0, the 
   W9  the real trade CSVs (when readable): in-sample NVDA / AMD / META gross EV -$86.95 / -$59.54 / -$32.11 and net
       -$95.90 / -$61.42 / -$35.03 a trade (the figures WATCH.md records), all ON NOTICE before 11-23
   W10 report only: no OTV5, no box, no network module imported; nothing written unless --md / --json is given
+  W11 (v1.1) a retired box: scored through a day before its retirement nothing changes (no `retired` key; the md is
+      byte-identical to one scored with RETIRED_BOXES empty); through a day on or after it, with no trade after the
+      retirement day, `retired` is the day, `status` keeps the bar's arithmetic, the watch row reads RETIRED with the
+      bar's last reading beside it, the md names RETIRED and drops the ON NOTICE small-sample line; a trade dated
+      after the retirement day keeps the symbol scored as before; an off-list retired equity reads RETIRED in the
+      per-equity table; the scorer reads config.RETIRED_BOXES (emptied, nothing is retired)
 BORN RED on 928b0af (r574): there is no tools/runaway_watch.py.
 
 Run:  python3 tests/check_runaway_watch.py
@@ -37,7 +46,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, ROOT)
 FAILS, RAN = [], []
-ALL = ("W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "W10")
+ALL = ("W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "W10", "W11")
 
 
 def ck(n, ok, msg=""):
@@ -217,7 +226,7 @@ def main():
             elif isinstance(n, ast.ImportFrom):
                 mods.add((n.module or "").split(".")[0])
         allowed = {"argparse", "csv", "glob", "hashlib", "json", "os", "sys", "datetime", "market_calendar",
-                   "review_kit"}
+                   "review_kit", "config"}                     # v1.1: config (RETIRED_BOXES), a dtp module
         out = os.path.join(tmp, "w10")
         os.makedirs(out)
         before = set(os.listdir(out))
@@ -227,6 +236,43 @@ def main():
         ck("W10", mods <= allowed and rc == 0 and before == set() and sorted(os.listdir(out)) == ["a.json", "a.md"]
            and j["equities"]["NVDA"]["status"] == RW.CUT and "os.environ" not in src and "printenv" not in src,
            f"imports {sorted(mods)}; writes only what it is asked to")
+
+        # W11 — a retired box (v1.1)
+        import config as CFG
+        tr = os.path.join(tmp, "w11")
+        write_days(tr, {"2026-11-20": [row("CRM", 40, "1", k=1)],
+                        "2026-11-23": [row("NVDA", -50, "1", k=2)], "2026-11-24": [row("NVDA", 30, "1", k=3)],
+                        "2026-11-25": [row("TSLA", 10, "1", k=4)]})
+        pre = RW.score("2026-11-25", tr)
+        md_pre = RW.render_md(pre)
+        saved = getattr(CFG, "RETIRED_BOXES", None)
+        try:
+            CFG.RETIRED_BOXES = {}
+            md_pre0 = RW.render_md(RW.score("2026-11-25", tr))
+            post0 = RW.score("2026-11-30", tr)
+        finally:
+            CFG.RETIRED_BOXES = saved
+        post = RW.score("2026-11-30", tr)
+        wr = {r[0]: r for r in RW.watch_rows(post)}
+        md_post = RW.render_md(post)
+        tr2 = os.path.join(tmp, "w11b")
+        write_days(tr2, {"2026-11-23": [row("NVDA", -50, "1", k=2)], "2026-12-01": [row("NVDA", 5, "1", k=5)]})
+        live = RW.score("2026-12-01", tr2)
+        crm_line = [ln for ln in md_post.splitlines() if ln.startswith("| CRM |")]
+        ck("W11", md_pre == md_pre0 and not any("retired" in e for e in pre["equities"].values())
+           and post["equities"]["NVDA"].get("retired") == "2026-11-27"
+           and post["equities"]["NVDA"]["status"] == RW.ON_NOTICE
+           and wr["NVDA"][5] == RW.RETIRED and wr["AMD"][5] == RW.RETIRED and wr["META"][5] == RW.RETIRED
+           and wr["NVDA"][4] == "box retired 2026-11-27; the bar read ON NOTICE, forward n 2"
+           and "**RETIRED**" in md_post and "RETIRED: NVDA, AMD, META" in md_post
+           and "stays ON NOTICE" not in md_post and "stays ON NOTICE" in md_pre
+           and "retired" not in live["equities"]["NVDA"] and live["equities"]["NVDA"]["forward"]["n"] == 2
+           and RW.watch_rows(live)[0][5] == RW.ON_NOTICE
+           and len(crm_line) == 1 and crm_line[0].rstrip().endswith("| RETIRED |")
+           and "retired" not in post["equities"]["TSLA"]
+           and not any("retired" in e for e in post0["equities"].values()),
+           "before the retirement byte-identical; after it RETIRED with the bar's reading; a later trade un-retires; "
+           "CRM off the list RETIRED; RETIRED_BOXES emptied retires nothing")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print()

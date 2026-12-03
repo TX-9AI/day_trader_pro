@@ -139,7 +139,8 @@ THE NUMBERS FIRST (spec "The numbers (v3.0)"), before section 1 (about 30 s, S3 
        longer be reached; the list and the bar stay as sealed): a watch-list symbol is RECOMMENDED for cutting from Runaway when its Runaway trades from
        2026-11-23 on number at least 8 AND their net EV a trade (at the mark, after fees) is below zero; at 8+ with EV
        at or above zero it comes OFF THE LIST; past trades never count. Show its watch-list table (forward n, net, EV a
-       trade against the bar, status ON NOTICE / RECOMMEND CUT / OFF THE LIST) and its per-equity table (n, net, net EV
+       trade against the bar, status ON NOTICE / RECOMMEND CUT / OFF THE LIST, or RETIRED (dtp r593: the box was retired
+       2026-11-27 - NVDA, AMD and META all were - so no forward trade can come and no cut is owed; say so once)) and its per-equity table (n, net, net EV
        a trade, the DIRECTION arrow: the last 8 trades against the earlier ones with n beside, and the trend bar). Then
        one paragraph: each watch-list status, which equities trend up and which down, n each time; fewer than 8
        forward trades is a small sample: say so. A RECOMMEND CUT goes to section 4 as a recommendation for the

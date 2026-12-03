@@ -1,4 +1,8 @@
-# day_trader_pro/strategy_registry.py — v1.13
+# day_trader_pro/strategy_registry.py — v1.14
+# v1.14 (2026-11-27) — dtp r593 / FLEETCUT.1 — COMMENT ONLY: NVDA, AMD, META, CRM and AVGO were retired 2026-11-27 (the
+#   operator terminates the instances) and AAL left config.UNIVERSE; all six STAY in MAIN_BOXES / TEST_BOXES and in
+#   OTV5_SINCE, exactly as MU and PLTR did at r455, so the rows they wrote keep their lineage (removing one turns its
+#   rows UNKN). config.RETIRED_BOXES is the retirement declaration; tests/test_panel_mirror.py C6 pins this.
 # v1.13 (2026-11-23) — dtp r579 / TRIM.2 (control's half of OTV5 r153). LiquidityHunt and OGAP leave REGISTRY for
 #   HISTORICAL: OTV5 r153 makes both DORMANT with no switch and no flag key on every box (the operator, 2026-11-23: "The
 #   hunt & OGAP are trash. Retire them both after this session today."). Their codes HUNT and OGAP stay, so their
@@ -155,6 +159,7 @@ TEST_EPOCH = "2026-09-25"
 TEST_BOXES = ("SOFI", "AAL")
 # ⚠️ A RETIRED BOX STAYS HERE. MU and PLTR were terminated 2026-09-29, but their
 # history is MAIN; removing them would turn every post-epoch row they wrote UNKN.
+# r593: the same for NVDA, AMD, META, CRM and AVGO (retired 2026-11-27) and AAL (TEST_BOXES above).
 MAIN_BOXES = ("SPX", "QQQ", "NVDA", "TSLA", "META", "AMZN", "GOOGL", "AMD",
               "AVGO", "MU", "PLTR", "NFLX", "CRM", "UNH", "CVX", "SMH")
 

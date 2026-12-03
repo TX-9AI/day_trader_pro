@@ -1,4 +1,14 @@
-# day_trader_pro/config.py — v0.1.9
+# day_trader_pro/config.py — v0.2.0
+# v0.2.0 (2026-11-27) — r593 / FLEETCUT.1. UNIVERSE 15 -> 9: NVDA, AMD, META, CRM and AVGO RETIRED by the operator
+#   (2026-11-27: "I'm going to retire those instances now to devote their AWS footprint to the lightweight port. I
+#   see no further benefit to starting those boxes.") - the five boxes outside cash book C5; the operator terminates
+#   the instances himself. AAL leaves too: it has no box in the instance map (the 11-27 morning brief: "listed with no
+#   box, dropped: AAL"); its RETIRED_BOXES day is the day it left this list. Reporting-only as since r423: the wake and the close read the instance map (tag), so a
+#   terminated box drops out with no list edit; this is the fallback and the report. NEW RETIRED_BOXES (box -> the
+#   ET day it was retired): the one declaration readers use to say RETIRED instead of reading a gone box as quiet.
+#   History is KEPT exactly as r455 kept MU/PLTR: all six stay in strategy_registry MAIN_BOXES / TEST_BOXES and join
+#   s3_sweep.ALWAYS_KEEP. MAX_DISCRETIONARY follows the panel (len(UNIVERSE) - len(ALWAYS_ON), was 13).
+#   Pinned by tests/test_panel_mirror.py v1.4 (C1 the nine, C5/C6 history kept).
 # v0.1.9 (2026-11-08) — r535 / CONST.1. ONE WAREHOUSE BUCKET AND ONE ENGINE EPOCH. The bucket literal
 #   "vertigo-warehouse-tx9ai" was a default in eight dtp modules and the engine epoch "2026-09-01" in two;
 #   tools/trades_epoch_strip.py alone read OT_WAREHOUSE_BUCKET where every other site reads OT_S3_BUCKET, so one
@@ -101,10 +111,21 @@ ENGINE_EPOCH = os.environ.get("DTP_ENGINE_EPOCH", "2026-09-01")   # epoch 3 (r30
 # a wider universe here AND provisioning the boxes to go with it — the list is
 # not a preference, it is an inventory.
 UNIVERSE = [
-    "NVDA", "SPX", "QQQ", "GOOGL", "AMZN", "AVGO",
-    "TSLA", "META", "NFLX", "CRM", "UNH", "CVX", "AMD",
-    "AAL", "SOFI",
-]  # 15 — the REPORTING universe. r423: this no longer decides what wakes.
+    "SPX", "QQQ", "GOOGL", "AMZN",
+    "TSLA", "NFLX", "UNH", "CVX",
+    "SOFI",
+]  # 9 — the REPORTING universe. r423: this no longer decides what wakes.
+# 2026-11-27 — r593: NVDA, AMD, META, CRM and AVGO RETIRED (the operator: "I'm going to retire those instances now
+# to devote their AWS footprint to the lightweight port. I see no further benefit to starting those boxes.") and
+# TERMINATED by the operator; AAL dropped (no box). Their S3 history is KEPT - s3_sweep.ALWAYS_KEEP and
+# strategy_registry.MAIN_BOXES / TEST_BOXES, exactly as MU and PLTR below.
+# ⚠️ A RETIRED BOX STAYS IN RETIRED_BOXES FOR GOOD. Readers that name boxes (tools/runaway_watch.py) say RETIRED
+# for these instead of reading a terminated box as a quiet one. Box -> the ET day it was retired.
+RETIRED_BOXES = {
+    "MU": "2026-09-29", "PLTR": "2026-09-29",
+    "NVDA": "2026-11-27", "AMD": "2026-11-27", "META": "2026-11-27", "CRM": "2026-11-27", "AVGO": "2026-11-27",
+    "AAL": "2026-11-27",
+}
 # 2026-09-29 — MU and PLTR RETIRED (operator: the two worst performers, to
 # preserve feed integrity) and TERMINATED. Their S3 history is KEPT — see
 # s3_sweep.ALWAYS_KEEP and strategy_registry.MAIN_BOXES.
@@ -146,7 +167,7 @@ FLEET_TAG_VALUE = os.environ.get("DTP_FLEET_TAG_VALUE", "day_trader")
 # could not return anything else. The operator: *"it's not 2 baseline and 13
 # discretionary any more. There's no discretionary. It's just the 15."*
 ALWAYS_ON = ["SPX", "QQQ"]
-MAX_DISCRETIONARY = 13
+MAX_DISCRETIONARY = len(UNIVERSE) - len(ALWAYS_ON)   # r593: 7 (was 13 at 15); follows the panel
 
 # --------------------------------------------------------------------------
 # Anthropic model used for the selection call

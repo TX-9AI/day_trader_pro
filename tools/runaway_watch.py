@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/runaway_watch.py  v1.1
+day_trader_pro/tools/runaway_watch.py  v1.2
+v1.2  2026-11-27  dtp r593 / FLEETCUT.1 — A WATCH-LIST SYMBOL WHOSE BOX IS RETIRED READS RETIRED, NOT ON NOTICE FOREVER.
+      The operator retired NVDA, AMD and META (all three on the list) with CRM and AVGO on 2026-11-27 ("I see no further
+      benefit to starting those boxes") and terminates the instances; no forward trade can come, so ON NOTICE with
+      "n more forward trade(s) needed" would stand on every recap for good. config.RETIRED_BOXES (box -> ET day) is
+      the one declaration: scored through a day on or after the retirement, a symbol with no Runaway trade after its
+      retirement day gets `retired` (the day) and the watch row reads RETIRED with the bar's last reading beside it
+      ("box retired 2026-11-27; the bar read ON NOTICE, forward n 3"). `status` keeps the bar's arithmetic unchanged
+      (WATCH.md stays sealed; nothing re-fits the list or moves the bar), so every page scored before the retirement
+      is byte-identical. A trade dated after the retirement day means the box is not gone, and the symbol is scored
+      as before. A retired equity off the list shows RETIRED in the per-equity table's watch column; its history
+      stays in every figure.
 v1.1  2026-11-22  dtp r578 / CAP.11 — THE WATCH MEASURES WHAT CASH WOULD HAVE DONE, WITH A NOTE BESIDE THE SEAL. OTV5 r151
       makes the daily catastrophic cap record only on a paper box (the operator, 2026-11-22: "there's no harm in letting
       paper run & we can just note if the breaker would have popped"): a paper box trades on past the would-be trip and
@@ -52,6 +63,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
+import config  # noqa: E402  (v1.2: RETIRED_BOXES, the one retirement declaration)
 import market_calendar  # noqa: E402
 import review_kit as RK  # noqa: E402  (est_fee: one fee estimate for a blank cell)
 
@@ -69,6 +81,7 @@ CUT_MIN_N = 8
 DIRECTION_N = 8
 OTV4TEST_SYMS = RK.OTV4TEST_SYMS             # a guard for old CSVs (mainline already dropped them)
 ON_NOTICE, CUT, OFF = "ON NOTICE", "RECOMMEND CUT", "OFF THE LIST"
+RETIRED = "RETIRED"                           # v1.2: the box is retired (config.RETIRED_BOXES); not a bar outcome
 SPARK = "▁▂▃▄▅▆▇█"
 SMALL = "the bar needs %d forward trades, and even %d trades is a small sample" % (CUT_MIN_N, CUT_MIN_N)
 
@@ -142,6 +155,15 @@ def status(fwd):
     return CUT if fwd["ev_net"] < 0 else OFF
 
 
+def retired_on(sym, through, days):
+    """v1.2 -> the retirement day when `sym`'s box is retired as of `through` (config.RETIRED_BOXES) and it has no
+    Runaway trade dated after that day (`days`: its trade days), else None."""
+    d = (getattr(config, "RETIRED_BOXES", None) or {}).get(sym)
+    if not d or through < d or any(x > d for x in days):
+        return None
+    return d
+
+
 def sparkline(series, marker):
     """A text trend bar of the cumulative net series; '|' sits before the first forward trade (index `marker`)."""
     if not series:
@@ -179,6 +201,9 @@ def score(through, trades_dir=TRADES):
         if e["watch"]:
             e["status"] = status(e["forward"])
             e["forward_needed"] = max(0, CUT_MIN_N - e["forward"]["n"])
+        rt = retired_on(s, through, e["days"])
+        if rt:                                       # v1.2: the key exists only for a retired box
+            e["retired"] = rt
         out["equities"][s] = e
     return out
 
@@ -217,6 +242,10 @@ def watch_rows(sc):
         f = e["forward"]
         bar = ("%d more forward trade(s) needed" % e["forward_needed"]) if f["n"] < CUT_MIN_N else (
             "EV %s %s 0 (n %d >= %d)" % (_m(f["ev_net"]), "<" if f["ev_net"] < 0 else ">=", f["n"], CUT_MIN_N))
+        if e.get("retired"):                         # v1.2: no forward trade can come; the bar's last reading beside
+            bar = "box retired %s; the bar read %s, forward n %d" % (e["retired"], e["status"], f["n"])
+            out.append((s, f["n"], f["net"], f["ev_net"], bar, RETIRED))
+            continue
         out.append((s, f["n"], f["net"], f["ev_net"], bar, e["status"]))
     return out
 
@@ -235,8 +264,12 @@ def render_md(sc):
          "| symbol | forward n | forward net | forward EV a trade | against the bar | status |", "|---|---|---|---|---|---|"]
     for s, n, net, ev, bar, st in watch_rows(sc):
         L.append("| %s | %d | %s | %s | %s | **%s** |" % (s, n, _m(net) if n else "-", _m(ev), bar, st))
-    if any(r[1] < CUT_MIN_N for r in watch_rows(sc)):
+    if any(r[1] < CUT_MIN_N and r[5] != RETIRED for r in watch_rows(sc)):
         L += ["", "Below %d forward trades a symbol stays ON NOTICE: %s." % (CUT_MIN_N, SMALL)]
+    rts = [r[0] for r in watch_rows(sc) if r[5] == RETIRED]
+    if rts:                                      # v1.2: only when a watch-list box is retired
+        L += ["", "RETIRED: %s - the box is retired (config.RETIRED_BOXES) and no forward trade can come, so no cut "
+                  "is owed; its record stays in every figure." % ", ".join(rts)]
     L += ["", "## Every equity, Runaway since %s (the trend bar: cumulative net by trade, `|` = %s)" % (
         HISTORY_START, sc["forward_start"]), "",
         "| symbol | n | gross | fees | net | net EV a trade | direction (last %d vs earlier, n beside) | trend | watch |"
@@ -244,7 +277,7 @@ def render_md(sc):
     for s, e in sc["equities"].items():
         L.append("| %s | %d | %s | %s | %s | %s | %s | `%s` | %s |" % (
             s, e["n"], _m(e["gross"]), _m(e["fees"]).lstrip("+"), _m(e["net"]), _m(e["ev_net"]),
-            dir_text(e["direction"]), e["spark"] or "-", e.get("status", "-")))
+            dir_text(e["direction"]), e["spark"] or "-", RETIRED if e.get("retired") else e.get("status", "-")))
     half = {s: e["half_day_trades"] for s, e in sc["equities"].items() if e["half_day_trades"]}
     xs = {s: e["extra"] for s, e in sc["equities"].items() if e.get("extra")}
     if xs:                                       # v1.1 (CAP.11): only when an after_cap Runaway trade exists

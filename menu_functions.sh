@@ -1,4 +1,6 @@
-# day_trader_pro/menu_functions.sh — v1.82
+# day_trader_pro/menu_functions.sh — v1.83
+# v1.83 (2026-11-27) - dtp r593 / FLEETCUT.1. The conductor's VERIFY ONE BOX defaults to QQQ, not NVDA: NVDA was retired
+#   2026-11-27 (its instance terminated), so the default named a box that no longer exists. Input examples name QQQ.
 # v1.82 (2026-11-15) - dtp r564 / OTV5 r125 (HYG.28). mi_orb_budget_fleet's label and comment name OT_BREAKOUT_BUDGET_USD,
 #   the ramp top's new key. No code changes.
 # v1.81 (2026-11-09) - dtp r544 / RETIRE.5. Stop forensics defaults to RunawayContinuation, a live plan with a premium
@@ -928,7 +930,7 @@ mi_reinstall_one() {
     echo
     U=$(ask_url) || { pause; return 0; }
     local SY SHA
-    read -rp "  Box (its symbol, e.g. NVDA; empty aborts): " SY
+    read -rp "  Box (its symbol, e.g. QQQ; empty aborts): " SY
     SY="$(echo "$SY" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
     [ -n "$SY" ] || { echo "  aborted - no box given."; pause; return 0; }
     read -rp "  Pin (commit SHA to install; empty aborts): " SHA
@@ -1257,7 +1259,7 @@ mi_eod_conductor_full_gated_eod_dry_run_preview() {
     echo "  3) plumbing check  — enumerates the fleet; VERIFICATION IS FAKED"
     read -rp "  Choose 1/2/3 (ENTER = cancel): " C
     case "$C" in
-      1) read -rp "  Symbol [NVDA]: " S; S="${S:-NVDA}"
+      1) read -rp "  Symbol [QQQ]: " S; S="${S:-QQQ}"
          $PY eod_conductor_v2.py --no-takedown --only "$S" ;;
       # ⚠️ NO FAKE PREVIEW BEFORE THE LIVE RUN. Printing a fabricated OK and
       # then disclaiming it is theatre — it trains the operator to click past
@@ -1643,7 +1645,7 @@ mi_hotfix_launcher_repo_synch_flush() {
     echo "  Hotfix launcher — stop services, restore config.py, pull, purge"
     echo "  __pycache__, restart feed-then-bot, and report both states."
     echo "  Runs on RUNNING boxes only."
-    read -rp "  Symbols (ENTER = ALL, or comma-sep e.g. NVDA,SPX): " hf_scope
+    read -rp "  Symbols (ENTER = ALL, or comma-sep e.g. QQQ,SPX): " hf_scope
     local hf_cmd='sudo systemctl stop optionsbot candle-feed; cd ~/options-trader && git checkout -- config.py && git pull --ff-only; find ~/options-trader -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null; sudo systemctl start candle-feed && sleep 5 && sudo systemctl start optionsbot && systemctl is-active candle-feed optionsbot'
     if [ -n "$hf_scope" ]; then
         $PY fleet.py run "$hf_cmd" --only "$hf_scope"

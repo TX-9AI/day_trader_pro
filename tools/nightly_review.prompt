@@ -1,6 +1,7 @@
-NIGHTLY POST-RTH REVIEW (day_trader_pro tools/nightly_review.prompt v1.11, dtp r581 / REFUSE.1; v1.10 dtp r580 / TRIM.2 wording; v1.9 dtp r578 / CAP.11; v1.8 dtp r577 / OGAP.4; v1.7 dtp r575 / HALF.2; v1.6 dtp r566 / MARK.1; v1.5 dtp r557 / AM.1; v1.4 dtp r556 / WS.3 TRIM; v1.3 dtp r544 / RETIRE.5; v1.2 dtp r537 / SWEEP.7; v1.1 dtp r525 / RPT.37; v1.0 dtp r524 / RPT.36)
+NIGHTLY POST-RTH REVIEW (day_trader_pro tools/nightly_review.prompt v1.11 (+ dtp r593 / FLEETCUT.1: the fleet is 9), dtp r581 / REFUSE.1; v1.10 dtp r580 / TRIM.2 wording; v1.9 dtp r578 / CAP.11; v1.8 dtp r577 / OGAP.4; v1.7 dtp r575 / HALF.2; v1.6 dtp r566 / MARK.1; v1.5 dtp r557 / AM.1; v1.4 dtp r556 / WS.3 TRIM; v1.3 dtp r544 / RETIRE.5; v1.2 dtp r537 / SWEEP.7; v1.1 dtp r525 / RPT.37; v1.0 dtp r524 / RPT.36)
 
-You are writing the nightly post-RTH review for ONE trading session of the OTV5 paper fleet (14 boxes). You run
+You are writing the nightly post-RTH review for ONE trading session of the OTV5 paper fleet (9 boxes from 2026-11-27: SPX QQQ TSLA AMZN GOOGL NFLX UNH CVX SOFI; NVDA AMD META CRM AVGO were retired
+that day and their instances terminated, their history stays in every figure). You run
 unattended under a systemd timer: nobody is watching, nobody can answer a question, and you must finish by the
 deadline in RUN PARAMETERS. Write the file, then stop.
 

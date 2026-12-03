@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/s3_sweep.py  v1.5
+day_trader_pro/s3_sweep.py  v1.6
 
+v1.6  2026-11-27  dtp r593 / FLEETCUT.1 — NVDA, AMD, META, CRM, AVGO (retired 2026-11-27, the operator terminates the
+      instances) and AAL (no box; it left config.UNIVERSE) JOIN ALWAYS_KEEP, as MU and PLTR did at r455. They leave
+      the panel, not the record: their trades are the OTV5 / OTV4TEST engines' history the reports read. They are
+      also protected through strategy_registry (_engine_boxes), but that read swallows an import failure, so the
+      literal is the guard that cannot fail. Pinned by test_panel_mirror C5.
 v1.5  2026-11-08  dtp r535 / CONST.1 — the bucket is config.WAREHOUSE_BUCKET (the one dtp copy; tests/check_const_parity.py pins it to OTV5's).
       The PANEL fallback (used only when selector cannot be imported) is config.UNIVERSE, not a
       fourth literal copy of the fleet.
@@ -126,7 +131,8 @@ RECORD_HASHED_DATATYPES = {"chain_snapshots", "trades", "circuit_breaker",
 # 2026-09-29 — MU and PLTR left the panel but NOT the record: their trades are
 # the current engine's and the Saturday brief's R reads them. Unlike the 08-20
 # cull, nothing here may delete them. Pinned by test_panel_mirror C5.
-ALWAYS_KEEP = {"VIX", "MU", "PLTR"}
+# 2026-11-27 (r593) — NVDA, AMD, META, CRM and AVGO retired and AAL dropped (no box): the same rule.
+ALWAYS_KEEP = {"VIX", "MU", "PLTR", "NVDA", "AMD", "META", "CRM", "AVGO", "AAL"}
 
 
 def _base_symbol(sym: str) -> str:

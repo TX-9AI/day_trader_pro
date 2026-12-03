@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_fleet_discovery.py  v1.0
+tests/check_fleet_discovery.py  v1.1
+v1.1  2026-11-27  dtp r593 / FLEETCUT.1 — F5 follows the retirement. It pinned r423's "AAL and SOFI joined the
+      reporting universe"; AAL has no box and left config.UNIVERSE with NVDA, AMD, META, CRM and AVGO (retired by the
+      operator 2026-11-27). F5 now pins SOFI present and no config.RETIRED_BOXES name in UNIVERSE. F1-F4 unchanged:
+      discovery by tag is what makes a terminated box drop out of the wake and the close with no list edit.
 v1.0  2026-09-24  dtp r423 / OPS.47 — THE FLEET IS DISCOVERED, NOT RECITED.
       Operator, 2026-09-24: *"I want that number to be based on however many
       are in the current instance map. If there's 15 in the instance map then
@@ -139,12 +143,12 @@ def main():
     finally:
         ec2ops._ec2, config.MOCK_AWS = real, mock
 
-    # ── F5 — the reporting universe carries the new names ────────────────
+    # ── F5 — the reporting universe carries SOFI and no retired box (v1.1) ──
     _uni = set(config.UNIVERSE)
-    _have = sorted({"AAL", "SOFI"} & _uni)
-    ck("F5", {"AAL", "SOFI"} <= _uni,
-       f"UNIVERSE has {len(config.UNIVERSE)} names; of AAL/SOFI present: "
-       f"{_have or 'neither'}")
+    _ret = sorted(set(getattr(config, "RETIRED_BOXES", {}) or {}) & _uni)
+    ck("F5", "SOFI" in _uni and not _ret and "AAL" in (getattr(config, "RETIRED_BOXES", {}) or {}),
+       f"UNIVERSE has {len(config.UNIVERSE)} names; SOFI present: {'SOFI' in _uni}; "
+       f"retired but listed: {_ret or 'none'}")
 
     if _fails:
         print(f"\nRED — {len(_fails)} check(s) failed: {' '.join(_fails)}")
