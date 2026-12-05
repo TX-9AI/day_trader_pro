@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-# day_trader_pro/tools/warehouse_map.py — v1.8
+# day_trader_pro/tools/warehouse_map.py — v1.9
+# v1.9 (2026-12-05) — dtp r602 / LOG.4 (OTV5 r179, REC-20261204-1; the operator, 2026-12-04: "Yes. We absolutely
+#   have to leverage our predictive compute edge"). Four MEANING rows: raw/flush_series, raw/forming_bar_series (push_series),
+#   raw/tick_series, raw/marks_read_series (push_series ns=dseries).
 # v1.8 (2026-11-09) — dtp r545 / CAP.7 (OTV5 r104). raw/candles_full also holds OPTION contracts
 #   (sym=.<ROOT><YYMMDD><C|P><strike>): the 11-09 backfills (the raw/chain_snapshots gap 07-24..08-20 + QQQ 09-23 + SOFI
 #   before 09-25 at 1d/1h, 5m from 08-11; 1m 09-25..11-09 for every front expiry) and, every night from the 11-10 close,
@@ -165,6 +168,15 @@ MEANING = {
     "raw/character_axis_sample": ("push_series ns=dseries (r270)",
                                   "tape character axis samples, append-only on "
                                   "(symbol, ts_epoch)"),
+    # ── OTV5 r179 (LOG.4): utils/predict_log, record only - for exact per-tick replay and predictive execution.
+    "raw/flush_series": ("push_series (OTV5 r179)",
+                         "per candle-feed flush: fire / start / commit epochs, gap, counts; 09:15-16:05 ET"),
+    "raw/forming_bar_series": ("push_series (OTV5 r179)",
+                              "the box's own 1m rows each flush upserted, o/h/l/c/v as sent; forming=1 newest"),
+    "raw/tick_series": ("push_series ns=dseries (OTV5 r179)",
+                        "every main-loop tick: start, its chain read epochs, n_reads, next tick start"),
+    "raw/marks_read_series": ("push_series ns=dseries (OTV5 r179)",
+                              "every chain_marks read: read / store epoch, rows, symbols, the tick, thread"),
     # ── r541 / CAP.1 (OTV5 r94): tools/capture_all.py, everything TastyTrade serves that the feed does not keep.
     # Each object is the RAW response (gzip JSON / CSV), so no field is dropped by a model or a column list.
     "raw/market_metrics": ("OTV5 tools/capture_all.py metrics (optbot-capture-metrics 09:38 / 15:52 ET)",

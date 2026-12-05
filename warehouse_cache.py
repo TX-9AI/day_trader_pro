@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-# day_trader_pro/warehouse_cache.py — v1.9
+# day_trader_pro/warehouse_cache.py — v1.10
+# v1.10 (2026-12-05) — dtp r602 / LOG.4 (OTV5 r179, REC-20261204-1; the operator, 2026-12-04: "Yes. We absolutely
+#   have to leverage our predictive compute edge"). PUSH_DAY_FILED gains OTV5 r179's four push_series tables (flush_series,
+#   forming_bar_series: feed_store.db; tick_series, marks_read_series: derived_store.db) - they land under
+#   raw/<table>/ through push_series, so dt= is the insert day and the forward scan must reach them (F1).
 # v1.9 (2026-10-25) — (S3.29) — A STALE SCRATCH DIRECTORY IS RECLAIMED AT STARTUP. Cleanup ran from the context
 #   manager, atexit and SIGINT/SIGTERM, and none of them survives SIGKILL - the kill this box actually takes (the OOM
 #   reaper, systemd's TimeoutStartSec) - so a run that died for want of memory or time left its scratch behind
@@ -337,6 +341,7 @@ PUSH_DAY_FILED = frozenset((
     "session_summary", "theo_series", "underlying_series",
     "fork_series", "indicator_series", "surface_series",
     "character_axis_sample",
+    "flush_series", "forming_bar_series", "tick_series", "marks_read_series",   # OTV5 r179 (LOG.4)
 ))
 
 

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# day_trader_pro/warehouse_coverage.py — v1.14
+# day_trader_pro/warehouse_coverage.py — v1.15
+# v1.15 (2026-12-05) — dtp r602 / LOG.4 (OTV5 r179, REC-20261204-1; the operator, 2026-12-04: "Yes. We absolutely
+#   have to leverage our predictive compute edge"). Four EVERY / batch streams declared with their push: flush_series and
+#   forming_bar_series (the candle feed's flush lattice and forming 1m row, 09:15-16:05 ET) and tick_series /
+#   marks_read_series (every main-loop tick and every chain_marks read). Undeclared they would render
+#   UNDECLARED and fail the board on their first night.
 # v1.14 (2026-12-05) — dtp r599 / WAKE.1. panel()'s fallback is config.UNIVERSE (selector.py, which only re-exported it,
 #   is deleted with the floor and the discretionary selector - the operator, 2026-12-04: "No floor. No discretionary.").
 #   Still raises on an empty list rather than grading a guess.
@@ -342,6 +347,11 @@ STREAM_POLICY = {
     "character_axis_sample": ("CONDITIONAL", "batch",
                               "raw character axis readings — the corpus the "
                               "bands get fitted from while BANDS_SET=False"),
+    # OTV5 r179 (LOG.4) — utils/predict_log, record only; push_series, every session on every box.
+    "flush_series":      ("EVERY", "batch",  "candle-feed flush instants + commit (ns=series, r179)"),
+    "forming_bar_series": ("EVERY", "batch",  "the forming 1m row each flush upserted (ns=series, r179)"),
+    "tick_series":       ("EVERY", "batch",  "every main-loop tick start + its chain read (ns=dseries, r179)"),
+    "marks_read_series": ("EVERY", "batch",  "every chain_marks read the bot made (ns=dseries, r179)"),
     "derived_plan_tick":        ("EVERY", "pusher", "the plan spine"),
     # v1.13 — EVERY_FULL_DAY: written only when a setup is ASKED, and on a half day none is (OTV5 r145, every entry
     # refused at the first gate). 2026-11-27: 0 objects on all boxes, the pusher's plan_tick present (see v1.13).
