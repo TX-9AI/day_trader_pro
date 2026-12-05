@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/daily_brief.py  v1.9  -  the post-trading-day brief (PDF) for any session.
+day_trader_pro/tools/daily_brief.py  v1.10  -  the post-trading-day brief (PDF) for any session.
+v1.10 2026-12-04  dtp r601 / SCORE.1 — THE SCOREBOARD LEADS PAGE ONE. The operator, 2026-12-04: "we need a higher win
+      rate, better entries & less giveback" and "Yes" to a daily scoreboard. Under the title line, before the analyst's
+      headline: tools/scoreboard.py's three tables (scoreboard_block): per strategy, today + since 2026-12-07 + the
+      baselines (win rate, entry score from the leg origin and from the ORB break, entries at the running extreme,
+      giveback C, capture B, exit score XS), then one row per box (with its day type), then trend vs chop days and R
+      multiples (average R, average winner R against the 1.0 R target, average loser R, payoff). Read from ~/reviews/scoreboard_trades.csv and
+      scoreboard.csv; when the day was never scored (no FLEET row: the nightly review's step did not run) the brief
+      scores it first (scoreboard.run, S3 reads, the same upsert). A failure prints "Scoreboard: NOT MEASURED (why)"
+      and the brief goes on. facts() is unchanged. REC-20261204-8 (the 12-04 test build died "float + NoneType" while
+      the SPX PARK was still open): load_day_trades books an OPEN trade's _pnl as 0.0 with _open = True (the trade
+      table prints "open" for its P&L), so every sum holds.
 v1.9  2026-11-26  dtp r585 / LEADS.1 — NEW SECTION 8, "LEADS — FORWARD PROGRESS"; THE RECOMMENDATIONS ARE SECTION 9, STILL
       LAST. The operator, 2026-11-26: "If you could include in the daily recap any standing leads under evaluation
       that made forward progress (further study, shadow, seeded a new study, or recommend incorporating)." After
@@ -254,7 +265,9 @@ def load_day_trades(day):
         r["_in"] = to_et(r.get("entry_time"))
         r["_out"] = to_et(r.get("exit_time"))
         r["_fee"] = fee_of(r)
-        r["_pnl"] = float(r["pnl_usd"]) if r.get("pnl_usd") not in (None, "") else None
+        # v1.10 (REC-20261204-8): an OPEN trade (no pnl_usd yet) books 0.0 with _open set; None broke every sum
+        r["_open"] = r.get("pnl_usd") in (None, "")
+        r["_pnl"] = 0.0 if r["_open"] else float(r["pnl_usd"])
         out.append(r)
     out.sort(key=lambda r: (r["_in"] or dt.datetime.max.replace(tzinfo=ET)))
     return out, meta, dropped
@@ -522,6 +535,37 @@ def table(data, widths, header=True, bold_last=False, align_right=()):
     return t
 
 
+SB_FLEET_W = (0.62, 0.78, 0.55, 0.32, 1.25, 0.6, 0.6, 0.62, 0.62, 0.6, 0.5)     # 7.06 in
+SB_BOX_W = (0.55, 0.65, 0.5, 0.45, 0.85, 0.8, 1.2, 0.95, 0.55, 0.85)              # 7.35 in
+SB_TYPE_W = (0.6, 0.7, 0.5, 0.3, 0.85, 0.6, 0.55, 0.55, 0.55, 0.9, 0.6, 0.45)     # 7.15 in
+
+
+def scoreboard_block(day):
+    """v1.10 (SCORE.1) -> flowables: the scoreboard's two tables for page one (tools/scoreboard.py, the CSVs; the day
+    is scored first when it never was). Never raises: a failure is one NOT MEASURED line."""
+    try:
+        import scoreboard as SB
+        if day not in SB.scored_days():
+            SB.run(day)
+        fleet, boxes, notes = SB.table_rows(day)
+        out = [Spacer(1, 3), P("Scoreboard — win rate, entry, giveback (as cash would have traded; medians)", "h2"),
+               table(fleet, [x * inch for x in SB_FLEET_W])]
+        if len(boxes) > 1:
+            out += [Spacer(1, 3), table(boxes, [x * inch for x in SB_BOX_W])]
+        out += [Spacer(1, 3), table(SB.type_rows(day), [x * inch for x in SB_TYPE_W])]
+        out.append(P("Day type: trend when the box-session efficiency ratio (5m bars, whole session) >= %.3f "
+                     "(ORB_TRAIL_L49's design median, frozen), else chop. R = the box's risk per trade (its risk=$ "
+                     "line); R multiple = P&L at the mark / R; the operator's target: average winner >= %.1fR."
+                     % (SB.ER_THRESHOLD, SB.TARGET_R), "small"))
+        out.append(P("Win = pnl > 0. Entry = 1 - (entry - START)/(END - START): START = the leg origin / the ORB break, "
+                     "END = the session extreme to 15:45 (1 = joined at the start). Giveback C = share of the full move "
+                     "left after the exit; capture B = share taken; exit XS = (exit - entry)/(END - entry). "
+                     "Definitions: CAPTURE_DECOMP_20261204. " + " ".join(notes), "small"))
+        return out + [Spacer(1, 4)]
+    except Exception as e:                       # noqa: BLE001 - the brief goes on
+        return [P(f"Scoreboard: NOT MEASURED ({type(e).__name__}: {e})", "small")]
+
+
 def trade_table(trades):
     hdr = ["#", "Strategy", "Side / contract", "Qty", "Entry (ET) @ mark", "Exit (ET) @ mark", "Exit reason",
            "P&L (mark)", "Fees", "Net"]
@@ -536,8 +580,8 @@ def trade_table(trades):
                      f"{r['_in']:%H:%M:%S} @ {float(r['entry_premium']):.3f}".rstrip("0").rstrip("."),
                      (f"{r['_out']:%H:%M:%S} @ {float(r['exit_premium']):.3f}".rstrip("0").rstrip(".")
                       if r["_out"] else "open"),
-                     reason, money(r["_pnl"]), money(fee, sign=False),
-                     money(r["_pnl"] - fee if fee is not None else None)])
+                     reason, "open" if r.get("_open") else money(r["_pnl"]), money(fee, sign=False),
+                     "open" if r.get("_open") else money(r["_pnl"] - fee if fee is not None else None)])
     if len(trades) > 1:
         p = sum(r["_pnl"] for r in trades)
         f = sum(r["_fee"] or 0 for r in trades)
@@ -905,6 +949,7 @@ def build(day, notes, out_dir, recs=None, leads=None):
             st.append(P(f"**DEFECT: {len(trades)} trade(s) on a half day** (OTV5 r145 / HALF.1 should have refused every "
                         f"opening): " + ", ".join(f"{r.get('symbol')} {SHORT.get(r.get('strategy'), r.get('strategy'))}"
                                                   for r in trades) + "."))
+    st.extend(scoreboard_block(day))                    # v1.10 (SCORE.1): the scoreboard leads page one
     if notes.get("headline"):
         for h in notes["headline"]:
             st.append(P(h))

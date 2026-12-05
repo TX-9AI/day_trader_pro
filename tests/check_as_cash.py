@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_as_cash.py  v1.5
+day_trader_pro/tests/check_as_cash.py  v1.6
+v1.6  2026-12-04  dtp r601 / SCORE.1 — A9 reads the nightly review prompt's own version (v1.12: the scoreboard leads the
+      review). Same checks otherwise.
 v1.5  2026-12-01  dtp r591 / MODE.1 — NEW A12-A13: a trade is booked by the mode in force at its ENTRY (review_kit v1.9),
       not the day's last Service mode line (REC-20261130-4: NFLX, UNH and CVX restarted LIVE at 16:00 ET on 11-30 after a
       paper session and read as cash boxes for 11-30). A1-A11 unchanged. A12 and A13 BORN RED on d615204 (r590).
@@ -394,7 +396,7 @@ def main():
                     "never added in", "there's no harm")
             miss = {n: [x for x in need if x not in t] for n, t in pr_.items()}
             ok = (all(not v for v in miss.values()) and "daily_recap.prompt v1.11" in pr_["daily_recap.prompt"]
-                  and "nightly_review.prompt v1.11" in pr_["nightly_review.prompt"]
+                  and "nightly_review.prompt v1.12" in pr_["nightly_review.prompt"]
                   and "breaker/" in pr_["nightly_review.prompt"] and "breaker/" in pr_["saturday_brief.prompt"])
             ck("A9", ok, "missing=%s" % miss)
         except Exception as e:                                   # noqa: BLE001

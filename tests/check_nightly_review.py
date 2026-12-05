@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_nightly_review.py  v1.11
+day_trader_pro/tests/check_nightly_review.py  v1.12
+v1.12 2026-12-04  dtp r601 / SCORE.1 — N17 reads the prompt's own version (v1.12: step 6 `tools/scoreboard.py DAY`, its
+      block first under the title; pinned by tests/check_scoreboard.py SB8). Same checks otherwise.
 v1.11 2026-11-30  dtp r590 / AUTH.1 — the session starts with the long-lived OAuth token (tools/claude_auth.sh; the
       claude.ai sign-in expires 12-03..12-06). NEW N19: a due day with a stub aws (CLAUDE_AUTH_AWS) gives the stub claude
       the token and logs auth=oauth_token, PRODUCED; with the fetch failing the review is still PRODUCED, the log says
@@ -574,7 +576,7 @@ _d17a = K.due(datetime(2026, 11, 27, 13, 39, tzinfo=K.ET))
 _d17b = K.due(datetime(2026, 11, 27, 13, 40, tzinfo=K.ET))
 ck("N17", "A HALF DAY IS A NON-TRADING DAY" in _pr17 and "Yes, just treat them as bank holidays. No trading." in _pr17
    and "Zero trades is EXPECTED: never BROKEN, never a lead, never a study" in _pr17
-   and "Any trade OPENED on a half day IS BROKEN" in _pr17 and "nightly_review.prompt v1.11" in _pr17
+   and "Any trade OPENED on a half day IS BROKEN" in _pr17 and "nightly_review.prompt v1.12" in _pr17
    and _g17["n"] == 0 and _g17["pct"] is None and _d17b == "2026-11-27" and _d17a != "2026-11-27",
    "the prompt states the ruling; 11-27 due at 13:40 (%s / %s); an empty day's giveback n=%d" % (_d17a, _d17b, _g17["n"]))
 

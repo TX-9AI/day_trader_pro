@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_daily_recap.py  v1.12
+day_trader_pro/tests/check_daily_recap.py  v1.13
+v1.13 2026-12-04  dtp r601 / SCORE.1 (daily_brief v1.10: the scoreboard leads page one; pinned by
+      tests/check_scoreboard.py SB9). R11 wants daily_brief v1.10. Same checks otherwise.
 v1.12 2026-11-30  dtp r590 / AUTH.1 (daily_recap.sh v1.5) — the session starts with the long-lived OAuth token
       (tools/claude_auth.sh; the claude.ai sign-in expires 12-03..12-06). NEW (BORN RED on bc650c1):
   R38 a recap with a stub aws (CLAUDE_AUTH_AWS): the session's claude gets the token, the notice post (another child)
@@ -653,11 +655,11 @@ try:
     comp = True
 except py_compile.PyCompileError:
     comp = False
-ck("R11", comp and "daily_brief.py  v1.9" in gs and 'NOTES_DIR = os.path.expanduser("~/reviews/daily_brief/notes")' in gs
+ck("R11", comp and "daily_brief.py  v1.10" in gs and 'NOTES_DIR = os.path.expanduser("~/reviews/daily_brief/notes")' in gs
    and "--facts" in gs and "--summary-json" in gs and "/home/ubuntu/venvs/daily_brief" in gs
    and not os.path.exists(os.path.join(TOOLS, "venv")) and not os.path.exists(os.path.join(TOOLS, "notes"))
    and "11-20 showed" not in gs and os.path.exists(os.path.join(TOOLS, "daily_brief.requirements.txt")),
-   "tools/daily_brief.py v1.9 compiles; notes under ~/reviews/daily_brief/notes; no venv or notes in the repo")
+   "tools/daily_brief.py v1.10 compiles; notes under ~/reviews/daily_brief/notes; no venv or notes in the repo")
 
 # ── R12 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 _r12q = os.path.join(TMP, "q12.md")

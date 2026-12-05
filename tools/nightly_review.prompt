@@ -1,4 +1,4 @@
-NIGHTLY POST-RTH REVIEW (day_trader_pro tools/nightly_review.prompt v1.11 (+ dtp r593 / FLEETCUT.1: the fleet is 9), dtp r581 / REFUSE.1; v1.10 dtp r580 / TRIM.2 wording; v1.9 dtp r578 / CAP.11; v1.8 dtp r577 / OGAP.4; v1.7 dtp r575 / HALF.2; v1.6 dtp r566 / MARK.1; v1.5 dtp r557 / AM.1; v1.4 dtp r556 / WS.3 TRIM; v1.3 dtp r544 / RETIRE.5; v1.2 dtp r537 / SWEEP.7; v1.1 dtp r525 / RPT.37; v1.0 dtp r524 / RPT.36)
+NIGHTLY POST-RTH REVIEW (day_trader_pro tools/nightly_review.prompt v1.12 dtp r601 / SCORE.1: the scoreboard leads the review; v1.11 (+ dtp r593 / FLEETCUT.1: the fleet is 9), dtp r581 / REFUSE.1; v1.10 dtp r580 / TRIM.2 wording; v1.9 dtp r578 / CAP.11; v1.8 dtp r577 / OGAP.4; v1.7 dtp r575 / HALF.2; v1.6 dtp r566 / MARK.1; v1.5 dtp r557 / AM.1; v1.4 dtp r556 / WS.3 TRIM; v1.3 dtp r544 / RETIRE.5; v1.2 dtp r537 / SWEEP.7; v1.1 dtp r525 / RPT.37; v1.0 dtp r524 / RPT.36)
 
 You are writing the nightly post-RTH review for ONE trading session of the OTV5 paper fleet (9 boxes from 2026-11-27: SPX QQQ TSLA AMZN GOOGL NFLX UNH CVX SOFI; NVDA AMD META CRM AVGO were retired
 that day and their instances terminated, their history stays in every figure). You run
@@ -74,6 +74,15 @@ THE MECHANICAL HALF (run these first, in this order; quote their figures, do not
   side; write "no fill" ONLY where step 5 prints "no fill" (no disposition at that tick), and never "needs a box read"
   for a fire step 5 gives a reason for. A refusal by a gate or the sizer is the bot following its rule, never BROKEN
   on its own.
+  6. python /home/ubuntu/day_trader_pro/tools/scoreboard.py DAY
+                                 -> v1.12 (SCORE.1): THE SCOREBOARD, the operator's three goals (2026-12-04: "we need a
+                                    higher win rate, better entries & less giveback"), per strategy (Runaway, PARK), today
+                                    + since 2026-12-07 + the baselines, then one row per box: win rate, entry score from
+                                    the leg origin and from the ORB break, entries at the running extreme, giveback C,
+                                    capture B, exit score XS (medians; definitions CAPTURE_DECOMP_20261204, as cash would
+                                    have traded); upserts ~/reviews/scoreboard.csv and scoreboard_trades.csv and prints the
+                                    markdown block. Paste that block VERBATIM; never recompute or reword a figure in it. If
+                                    it fails, write "## Scoreboard — DAY" and NOT MEASURED with its error line.
   Also run python ~/reviews/scripts/theories.py for the full theory table (n, EV, total, win, t).
   (theories.py reads every CSV row and does not split the books: when step 2's "extra paper after the breaker" line
   is not zero, its n and total include those rows - quote the kit's figures and say so beside theories.py's.)
@@ -83,6 +92,9 @@ dtp r566 leads with an "executable" basis, a spread-cost line, an unpriced list 
 that; lead with the mark as below. In order:
   1. Title "# OTV5 daily review — <Weekday> DAY", one paragraph: the fleet's OTV5 HEAD (git -C ~/OTV5 rev-parse
      --short HEAD), anything known about the session, the data sources (all read-only), and how fees were priced.
+  1b. THE SCOREBOARD (v1.12, SCORE.1): step 6's markdown block, verbatim, directly under the title paragraph and
+     before the window - it is the first table of the review. One or two plain lines after it may say which goal moved
+     against its baseline today (a day is variance: no rule change off one day).
   2. "## The window first": the window table LED BY THE MARK, the only basis (the ladder's fill, mark or better;
      window to DAY: trades, realized, EV a trade, fees beside and never inside; the 95% interval; ex worst setup; ex
      worst symbol; without 10-26; post-decay); then the theories table SORTED BY THE MARK EV (n, EV, total, the 95%
