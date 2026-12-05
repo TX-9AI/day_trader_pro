@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_alert_triage.py  v1.2
+day_trader_pro/tests/check_alert_triage.py  v1.3
+v1.3  2026-12-03  dtp r597 / ROUTE.4 — the LIVE.6 stop escalation page is TRANSIENT (alert_triage v1.3).
+  T21  OTV5 exit_engine's three LIVE.6 stop pages (the f-strings rendered, the box's siren prefix: at the bid, no fresh
+       bid - MARKET, crossing with a MARKET order) classify TRANSIENT, class transient, feed hold, trade_ref() reads
+       the id, stop_escalation() says the bid / market; a plain MSG and the retry pages are not stop pages; with an
+       OTV5 tree here, the f-string fragments the regex copies are still in execution/exit_engine.py
 v1.2  2026-12-01  dtp r592 / ROUTE.3 — classes and parity with OTV5 r171's box list (alert_triage v1.2, alert_router v0.5.0). T1 knows TRANSIENT; T13 waits
       out the routine bundle; T16 an ENT is in the bundle, not the P2 queue.
   T18  every OTV5 65e09a1 live-close retry page (exit_engine _alert_live_exit_once's f-strings rendered, the box's siren
@@ -447,6 +452,35 @@ ok19 = (set(cls19) == set(T.POLICY) and all(cls19[t] == want19.get(t, "info") fo
         and T.alert_class(rec("ADP", "ADOPTED", mode="PAPER")) == "routine" and T.alert_class(rec("UP", "x")) == "info"
         and row19["cls"] == "transient" and row19["ref"] == "9bc79f50")
 ck("T19", ok19, "%r row %r" % (cls19, {k: row19.get(k) for k in ("cls", "ref")}))
+
+# T21 — v1.3 (ROUTE.4): the LIVE.6 stop escalation pages are transient
+STOPS = {
+    "bid": S + "LIVE stop da5b1fc0 (hard_stop_19% pnl=-28.3%): stop escalation: 2 unfilled passes - at the bid 0.41 "
+               "(LIVE.6)",
+    "nobid": S + "LIVE stop da5b1fc0 (hard_stop_19% pnl=-28.3%): stop escalation: 3 unfilled passes, no fresh bid - "
+                 "MARKET (LIVE.6)",
+    "cross": S + "LIVE stop da5b1fc0 (runaway_fizzle: vwap (x)): 3 passes unfilled - crossing with a MARKET order "
+                 "(LIVE.6)",
+}
+got21 = {k: (T.classify(rec("MSG", x)), T.alert_class(rec("MSG", x)), T.trade_ref(rec("MSG", x)),
+             T.stop_escalation(x)) for k, x in STOPS.items()}
+tr21, _c21, _p21, cmds21, _sd21 = mk(at(11, 0))
+_t21, feed21, _a21 = tr21.on_event("NFLX", rec("MSG", STOPS["bid"], id="st.1"))
+src21 = None
+for tree21 in (os.environ.get("OTV5_TREE") or "", os.path.expanduser("~/OTV5")):
+    pth = os.path.join(tree21, "execution", "exit_engine.py") if tree21 else ""
+    if pth and os.path.exists(pth):
+        src21 = open(pth, encoding="utf-8").read()
+        break
+frag_ok = src21 is None or all(f in src21 for f in (
+    'f"LIVE stop {tid[:8]} ({reason}): {why} (LIVE.6)"', 'why = f"stop escalation: {n} unfilled passes - at the ',
+    'f"LIVE stop {tid[:8]} ({reason}): {n} passes unfilled - crossing with a "', '"MARKET order (LIVE.6)"'))
+ck("T21", got21 == {"bid": ("TRANSIENT", "transient", "da5b1fc0", "the bid"),
+                    "nobid": ("TRANSIENT", "transient", "da5b1fc0", "market"),
+                    "cross": ("TRANSIENT", "transient", "da5b1fc0", "market")}
+   and feed21 == "hold" and cmds21 == [] and T.stop_escalation(RETRY["not_filled"]) is None
+   and T.stop_escalation("NFLX entry rung 2 unfilled") is None and T.classify(rec("MSG", "LIVE stop words")) == "OTHER"
+   and frag_ok, "%r feed %s frag %s%s" % (got21, feed21, frag_ok, "" if src21 else " (no OTV5 tree: fragments skipped)"))
 
 # T20 — parity with the box's critical list (OTV5 r171)
 import importlib.util  # noqa: E402

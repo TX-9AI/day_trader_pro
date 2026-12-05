@@ -1,5 +1,27 @@
 #!/usr/bin/env python3
-# day_trader_pro/alert_router.py — v0.5.1
+# day_trader_pro/alert_router.py — v0.5.2
+# v0.5.2 (2026-12-03) — dtp r597 / ROUTE.4 — A RESOLVED RETRY IS SILENT, AND AN ESCALATED TRADE GETS ONE ALL-CLEAR. The
+#   operator, 2026-12-03 (REC-20261203-2): "I'm still getting unusual alerts when the bot is walking the order ladder.
+#   It freaks out when we don't get a fill on the first or second rung. That's expected behavior--we're not always
+#   gonna secure advantages fills, but it doesn't mean we're gonna stop trying to get them". 12-02 NFLX da5b1fc0 and
+#   CVX 1389cf90, 12-03 QQQ 278cb050 each sent a separate "close needed a retry" message, and NFLX's LIVE.6 "stop
+#   escalation: 2 unfilled passes - at the bid 0.41" went to the group feed; 12-03 SOFI 3d5e3def was escalated at
+#   40 s and investigated, the box's 90 s net followed, and its close 15 s later said nothing about the page.
+#     - a held retry whose trade closes is FOLDED INTO THE CLOSE LINE in the routine digest: "[LIVE] ❌ NFLX CLOSED ..
+#       · close took 2 tries · stop escalated to the bid" - no message of its own (decision "fold", every id kept).
+#     - the LIVE.6 stop escalation page (alert_triage v1.3 STOP_ESC_RE: TRANSIENT) is held like a retry: it joins the
+#       trade's hold (or opens one) and folds as "· stop escalated to the bid / the ask / market"; unclosed after
+#       TRANSIENT_HOLD_S it is escalated exactly as a retry is (P0 + investigation).
+#     - a transient page of a trade control already escalated is part of that escalation (decision
+#       "hold_after_escalation", not sent, not re-escalated).
+#     - ALL-CLEAR: the close of a trade control escalated, or paged critical about (the box's 90 s net, a hard close
+#       ..), sends ONE "✅ resolved: <SYM> <ref> closed <qty> @ <price> (<n> s after the alert) · pnl=.." line at once,
+#       in box order, in place of its digest line (qty and the entry premium from the trade's ENT, the price derived from
+#       the pnl; decision "resolved"); an investigation still open for that trade is closed silently and a finding that
+#       lands after the all-clear is logged, not sent (decision "finding_after_resolved").
+#   Unchanged: an unresolved retry at 40 s -> P0 + investigation; the box's "STILL NOT FILLED after 90 s" direct page is
+#   deduped (critical_direct) with one investigation; criticals are never held; the per-box order. Gate
+#   tests/check_alert_router.py v1.4 A15-A17 rewritten, NEW A26-A29 (the 12-02 / 12-03 replays).
 # v0.5.1 (2026-12-03) — dtp r596 / WATCH.1 — health.json CARRIES "acked": {box: epoch of the last ack line the pager
 #   wrote down that box's stream} (pager v0.2.1), so control's outside heartbeat (tools/control_watch.py heartbeat)
 #   can require every LIVE box to have heard control within 5 minutes without calling a box. Nothing else changes.
@@ -126,7 +148,7 @@ import alert_triage
 import config
 import ettime
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 
@@ -173,9 +195,14 @@ INVESTIGATE_DEDUP_S = 600.0  # one investigation per box + trade (or alert shape
 INVESTIGATE_MAX_DAY = 40
 INVESTIGATE_PARALLEL = 2
 CLOSED_MEMORY_S = 900.0      # a close remembered this long (a late retry page of a closed trade is stale)
+ALERTED_MEMORY_S = 8 * 3600.0  # v0.5.2: an escalated / critical trade awaits its all-clear this long
+ENT_INFO_MAX = 2000          # v0.5.2: entries' quantity + premium kept (oldest dropped)
 CTL_FOLD_HOLD_S = 75.0       # the fleet's "control acking again" lines (each box confirms CONTROL_UP_CONFIRM_S 60 s
                              # after its own ack refresh) are gathered this long into one line
 TAG_RE = re.compile(r"\[(LIVE|PAPER)\]")
+ENT_QTY_RE = re.compile(r"\u00d7(\d+) @ \$(\d+(?:\.\d+)?)")          # v0.5.2: "×139 @ $0.07" (OTV5 send_entry_alert)
+PNL_RE = re.compile(r"pnl=([+-]?)\$([+-]?\d+(?:\.\d+)?)")
+OPEN_QTY_RE = re.compile(r"(\d+) of (\d+) contract")                  # the box's 90 s net: "139 of 139 contract(s)"
 
 
 
@@ -271,6 +298,8 @@ class Router:
         self.ref_mode, self.box_mode = {}, {}         # (box, ref) / box -> "LIVE" | "PAPER"
         self.closed = {}                              # (box, ref) -> {"ts", "t_in", "sent": bool}
         self.escalated = {}                           # (box, ref) -> clock of the escalation page
+        self.alerted = {}                             # v0.5.2: (box, ref) -> box ts of the first page escalated/critical
+        self.ent_info = {}                            # v0.5.2: (box, ref) -> (contracts, entry premium) from its ENT
         self.inv = {}                                 # key -> investigation dict
         self.inv_day = collections.Counter()
         self.decisions = collections.deque(maxlen=4000)
@@ -309,6 +338,10 @@ class Router:
         if "[LIVE]" in str(rec.get("text", "")):
             o["live"] = True
         m = TAG_RE.search(str(rec.get("text", "")))       # v0.5.0: the trade's / box's mode for the digest labels
+        if code == "ENT" and ref:                         # v0.5.2: the all-clear's quantity and entry premium
+            q = ENT_QTY_RE.search(str(rec.get("text", "")))
+            if q:
+                self.ent_info[(box, ref[:8])] = (int(q.group(1)), float(q.group(2)))
         if m:
             if code == "ENT" and ref:
                 self.ref_mode[(box, ref[:8])] = m.group(1)
@@ -463,7 +496,7 @@ class Router:
             return m.group(1)
         if ref and (box, ref) in self.ref_mode:
             return self.ref_mode[(box, ref)]
-        if "LIVE close" in t:
+        if "LIVE close" in t or "LIVE stop" in t:
             return "LIVE"
         return self.box_mode.get(box) or ("LIVE" if self.open.get(box, {}).get("live") else "")
 
@@ -484,6 +517,12 @@ class Router:
         else:
             self._decide("critical_now", box, [aid], text=str(rec.get("text", ""))[:120])
             self._enqueue(Msg(rec.get("text", ""), P_CRIT, [aid], now, label=rec.get("code", "MSG"), ev={box: ets}))
+        ref = self._ref(rec)
+        if ref:                                       # v0.5.2: its close earns the all-clear
+            self.alerted.setdefault((box, ref), ets)
+            q = OPEN_QTY_RE.search(str(rec.get("text", "")))
+            if q and (box, ref) not in self.ent_info:
+                self.ent_info[(box, ref)] = (int(q.group(2)), None)
         self._investigate(box, rec, now, why="critical alert")          # after the page: it never goes first
         return None
 
@@ -492,16 +531,21 @@ class Router:
         ets = self._ets(rec, now)
         aid = "%s|%s" % (box, rec.get("id"))
         key = (box, ref) if ref else (box, "id:%s" % rec.get("id"))
-        # out of order: its close already reached control
+        # out of order: its close already reached control and waits in the digest -> folded into that line
         if ref:
-            for i, e in enumerate(self.bundle):
+            for e in self.bundle:
                 if e["box"] == box and e["code"] == "EXT" and e["ref"] == ref:
-                    self.bundle.pop(i)
-                    e = dict(e, text=e["rec"].get("text", ""))
-                    hold = {"box": box, "ref": ref, "recs": [rec], "ids": [aid], "t_in": now, "ts": ets,
-                            "due": now + TRANSIENT_HOLD_S}
-                    self._decide("hold", box, [aid], ref=ref, note="its close arrived first")
-                    return self._fold(hold, e, now, ext_ids=e["ids"], ext_ts=e["ts"])
+                    e.setdefault("held", []).append(rec)
+                    e["ids"].append(aid)
+                    e["suffix"] = self._suffix(e["held"])
+                    self._decide("fold", box, list(e["ids"]), ref=ref, note="its close arrived first; folded into "
+                                 "the close line", suffix=e["suffix"].strip(), text=str(rec.get("text", ""))[:160])
+                    return None
+            if (box, ref) in self.escalated or (box, ref) in self.alerted:
+                self._decide("hold_after_escalation", box, [aid], ref=ref, note="the trade was already escalated; "
+                             "this page is part of that escalation, not sent", text=str(rec.get("text", ""))[:160])
+                self._spool({"t": "done", "ids": [aid], "suppressed": True})
+                return None
             c = self.closed.get((box, ref))
             if c is not None and c.get("sent"):
                 self._decide("stale", box, [aid], ref=ref, note="the close of this trade was already delivered; "
@@ -525,22 +569,33 @@ class Router:
         ref = str(rec.get("ref") or "")[:8]
         ets = self._ets(rec, now)
         aid = "%s|%s" % (box, rec.get("id"))
+        held = None
         if code == "EXT":
             hkey = (box, ref) if ref and (box, ref) in self.holds else next(
                 (k for k, h in self.holds.items() if h["box"] == box and not h["ref"]), None)
             if hkey is not None:
-                return self._fold(self.holds.pop(hkey), {"box": box, "text": rec.get("text", ""), "ref": ref},
-                                  now, ext_ids=[aid], ext_ts=ets, ext_rec=rec)
+                held = self.holds.pop(hkey)
             if ref:
                 self.closed[(box, ref)] = {"ts": ets, "t_in": now, "sent": rec.get("via") != "control"}
+            if ref and ((box, ref) in self.escalated or (box, ref) in self.alerted):
+                return self._resolved(box, ref, rec, ets, now, held)          # v0.5.2: the all-clear
         if rec.get("via") != "control":
+            if held is not None:                      # v0.5.2: the box sent its close itself; the retry stays silent
+                self._decide("fold", box, list(held["ids"]) + [aid], ref=ref or None, note="the box sent the close "
+                             "itself; the retry page is not sent", suffix=self._suffix(held["recs"]).strip())
+                self._spool({"t": "done", "ids": list(held["ids"]), "suppressed": True})
+                return None
             self._decide("routine_direct", box, [aid], note="the box sent it itself")
             return None
-        note = ""
-        if code == "EXT" and ref and (box, ref) in self.escalated:
-            note = "\n(this closes trade %s from the %s ET page)" % (ref, et_hm(self.escalated.pop((box, ref))))
-        self.bundle.append({"ts": ets, "seq": next(self.ev_seq), "box": box, "rec": rec, "note": note, "ids": [aid],
-                            "ref": ref, "code": code})
+        e = {"ts": ets, "seq": next(self.ev_seq), "box": box, "rec": rec, "note": "", "ids": [aid], "ref": ref,
+             "code": code}
+        if held is not None:                          # v0.5.2: the resolved retry rides its close line, no message
+            e["held"] = list(held["recs"])
+            e["ids"] = list(held["ids"]) + [aid]
+            e["suffix"] = self._suffix(e["held"])
+            self._decide("fold", box, list(e["ids"]), ref=ref or None, gap_s=round(max(0.0, ets - held["ts"]), 1),
+                         suffix=e["suffix"].strip(), note="folded into the close line of the routine digest")
+        self.bundle.append(e)
         if self.bundle_due is None:
             self.bundle_due = now + ROUTINE_BUNDLE_S
         self._decide("bundle", box, [aid], ref=ref or None, due_in_s=round(self.bundle_due - now, 1))
@@ -565,24 +620,65 @@ class Router:
             return "the first exit was not confirmed"
         return "the first close attempt did not complete"
 
-    def _fold(self, hold, ext, now, ext_ids=(), ext_ts=None, ext_rec=None):
-        box, ref = hold["box"], hold["ref"]
-        first = hold["recs"][0]
-        dt = max(0.0, float(ext_ts if ext_ts is not None else now) - hold["ts"])
-        mode = self._mode(box, first, ref) or "LIVE"
-        ext_text = str(ext.get("text") or "")
-        if not TAG_RE.search(ext_text):
-            ext_text = "[%s] %s" % (mode, ext_text)
-        tries = len(hold["recs"])
-        text = ("\U0001F501 %s close needed %s (trade %s): %s; it closed %.0f s later.\n%s" % (
-            box, "a retry" if tries == 1 else "%d retries" % tries, ref or "?", self._retry_summary(first.get("text")),
-            dt, ext_text))
-        ids = list(hold["ids"]) + list(ext_ids)
-        if ref:
-            self.closed[(box, ref)] = {"ts": ext_ts, "t_in": now, "sent": True}
-        self._flush_box(box, now, before=hold["ts"], escalate_holds=False)
-        self._decide("fold", box, ids, ref=ref or None, gap_s=round(dt, 1), text=text[:200])
-        self._enqueue(Msg(text, P_TRADE, ids, now, label="fold", ev={box: hold["ts"]}))
+    @staticmethod
+    def _suffix(recs):
+        """v0.5.2: what a resolved transient adds to its close line: " · close took N tries" (N = retry pages + 1)
+        and " · stop escalated to the bid / the ask / market" (the furthest a LIVE.6 page said)."""
+        tries, stop = 0, None
+        for r in recs:
+            try:
+                where = alert_triage.stop_escalation(r.get("text"))
+            except Exception:                                   # noqa: BLE001
+                where = None
+            if where:
+                stop = where if stop != "market" else stop
+            else:
+                tries += 1
+        out = ""
+        if tries:
+            out += " \u00b7 close took %d tries" % (tries + 1)
+        if stop:
+            out += " \u00b7 stop escalated to %s" % stop
+        return out
+
+    def _resolved(self, box, ref, rec, ets, now, held=None):
+        """v0.5.2: the close of a trade control escalated (or paged critical about): ONE all-clear line, at once, in
+        the box's order, in place of its digest line. Its open investigation closes silently."""
+        aid = "%s|%s" % (box, rec.get("id"))
+        t_alert = self.alerted.pop((box, ref), None)
+        esc = self.escalated.pop((box, ref), None)
+        if t_alert is None:
+            t_alert = held["ts"] if held else (esc if esc is not None else ets)
+        ids = (list(held["ids"]) if held else []) + [aid]
+        text = str(rec.get("text", ""))
+        qty, prem = self.ent_info.get((box, ref), (None, None))
+        m = PNL_RE.search(text)
+        pnl = None
+        if m:
+            try:
+                pnl = float(m.group(2)) * (-1.0 if m.group(1) == "-" else 1.0)
+            except ValueError:
+                pnl = None
+        what = "closed"
+        if qty:
+            what += " %d" % qty
+            if prem is not None and pnl is not None:
+                what += " @ $%.2f" % max(0.0, prem + pnl / (qty * 100.0))
+        line = "\u2705 resolved: %s %s %s (%.0f s after the alert)" % (box, ref, what, max(0.0, ets - t_alert))
+        if m:
+            line += " \u00b7 pnl=%s" % m.group(0)[4:]
+        for k, inv in self.inv.items():
+            if inv["box"] == box and inv["ref"] == ref and not inv["done"]:
+                inv["done"], inv["resolved"] = True, True
+                self._decide("investigate_resolved", box, [], ref=ref, note="the trade closed; no ack / timeout line")
+            elif inv["box"] == box and inv["ref"] == ref:
+                inv["resolved"] = True
+        if self.closed.get((box, ref)) is not None:
+            self.closed[(box, ref)]["sent"] = True
+        self._flush_box(box, now, before=ets, escalate_holds=False)
+        self._decide("resolved", box, ids, ref=ref, after_s=round(max(0.0, ets - t_alert), 1), via=rec.get("via"),
+                     text=line)
+        self._enqueue(Msg(line, P_HIGH, ids, now, label="resolved", ev={box: ets}))
         return None
 
     def _escalate(self, key, now, why="unresolved"):
@@ -594,11 +690,18 @@ class Router:
         waited = now - h["t_in"]
         if ref:
             self.escalated[(box, ref)] = now
+            self.alerted.setdefault((box, ref), h["ts"])
         routed = any(r.get("via") == "control" for r in h["recs"])
-        body = str(first.get("text", "")).strip() if routed else "(the box paged this itself)"
-        text = ("\U0001F6A8 %s LIVE close NOT resolved %.0f s after the box said it was retrying (trade %s) - the "
+        body = "\nBox: ".join(str(r.get("text", "")).strip() for r in h["recs"] if r.get("via") == "control") \
+            if routed else "(the box paged this itself)"
+        try:
+            stop_only = all(alert_triage.stop_escalation(r.get("text")) for r in h["recs"])
+        except Exception:                                       # noqa: BLE001
+            stop_only = False
+        said = "escalated its stop" if stop_only else "said it was retrying"
+        text = ("\U0001F6A8 %s LIVE close NOT resolved %.0f s after the box %s (trade %s) - the "
                 "position may still be OPEN.\nBox: %s\nControl is investigating; the finding follows." % (
-                    self._tag(box), waited, ref or "?", body))
+                    self._tag(box), waited, said, ref or "?", body))
         self._decide("escalate", box, h["ids"], ref=ref or None, waited_s=round(waited, 1), why=why)
         self._enqueue(Msg(text, P_CRIT, h["ids"], now, label="escalate", ev={box: h["ts"]}))
         self._investigate(box, first, now, ref=ref, why="a retried live close still unresolved after %.0f s" % waited)
@@ -640,7 +743,10 @@ class Router:
             if e["code"] == "EXT" and e["ref"] and (e["box"], e["ref"]) in self.closed:
                 self.closed[(e["box"], e["ref"])]["sent"] = True
         for e in entries:                             # labelled at the flush: an ENT that arrived late still names it
-            e["text"] = self._tagged(e["box"], e["rec"], e["ref"]) + e.get("note", "")
+            tx = self._tagged(e["box"], e["rec"], e["ref"])
+            if e.get("held") and not TAG_RE.search(tx):        # v0.5.2: a folded close of a LIVE retry / stop page
+                tx = "[%s] %s" % (self._mode(e["box"], e["held"][0], e["ref"]) or "LIVE", tx)
+            e["text"] = tx + e.get("suffix", "") + e.get("note", "")
         if len(entries) == 1:
             text = entries[0]["text"]
         else:
@@ -672,6 +778,11 @@ class Router:
                 self.bundle_due = None
         for k in [k for k, c in self.closed.items() if now - c["t_in"] > CLOSED_MEMORY_S]:
             del self.closed[k]
+        for k in [k for k, ts in self.alerted.items() if now - ts > ALERTED_MEMORY_S]:     # v0.5.2
+            del self.alerted[k]
+            self.escalated.pop(k, None)
+        while len(self.ent_info) > ENT_INFO_MAX:
+            del self.ent_info[next(iter(self.ent_info))]
         for k, inv in list(self.inv.items()):
             if inv["done"]:
                 if now - inv["start"] > INVESTIGATE_DEDUP_S:
@@ -766,6 +877,11 @@ class Router:
                 return
             late = inv["done"]
             inv["done"] = True
+            if inv.get("resolved"):                   # v0.5.2: the trade closed and the all-clear went; logged only
+                self._decide("finding_after_resolved", inv["box"], [], ref=inv["ref"] or None, risk=risk,
+                             took_s=round(now - inv["start"], 1), finding=str(text)[:300],
+                             note="the trade closed before the finding; not sent")
+                return
             action = {True: "Action: CHECK TASTYTRADE NOW - money may be at risk.",
                       False: "Action: none needed - nothing is at risk.",
                       None: "Action: check TastyTrade and the box."}[risk if risk in (True, False) else None]

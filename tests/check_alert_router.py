@@ -1,6 +1,22 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_alert_router.py  v1.3
+day_trader_pro/tests/check_alert_router.py  v1.4
+v1.4  2026-12-03  dtp r597 / ROUTE.4 — a resolved retry is silent (folded into its close line), the LIVE.6 stop
+      escalation page folds too, and an escalated trade's close is ONE all-clear (alert_router v0.5.2). A15 / A17 now
+      want the close line with " · close took 2 tries" and no message of its own; A16's late close is the all-clear.
+  A26 the 12-02 NFLX da5b1fc0 replay (control's spool rows): ENT, NOT FILLED, LIVE.6 "stop escalation .. at the bid
+      0.41", CLOSED 15.7 s after the retry -> the ENT line and ONE close line "· close took 2 tries · stop escalated to
+      the bid"; no other message, no investigation; decisions hold, hold_join, fold
+  A27 the 12-02 CVX 1389cf90 (closed 37.5 s after its retry, inside the hold) and 12-03 QQQ 278cb050 (8.9 s) replays
+      -> each only its ENT and its close line with the suffix
+  A28 the 12-03 SOFI 3d5e3def replay: retry held, escalated at 40 s (P0) + the finding, the box's direct "STILL NOT
+      FILLED after 90 s" not re-sent and not re-investigated, the close at +103 s -> ONE "✅ resolved: SOFI 3d5e3def
+      closed 139 @ $0.07 (103 s after the alert) · pnl=+$0.00", no digest close line; a slow investigation still open
+      at the close sends no ack / timeout and its late finding is logged (finding_after_resolved), not sent
+  A29 a stop escalation page alone and unresolved -> escalated at TRANSIENT_HOLD_S ("escalated its stop"); a
+      critical of the same box is never held and goes ahead of nothing older; the all-clear goes after the box's older
+      digest events (also one still waiting in the bundle); a retry page of an escalated trade is part of the escalation (not sent, not re-escalated); every
+      fold / suppression is a decisions-log row
 v1.3  2026-12-01  dtp r592 / ROUTE.3 — classes, holds, bundles, event order and investigations (alert_router v0.5.0).
       A3 waits out the routine bundle (ENT + EXT are one digest); A4 / A8 / A10 / A11 use an info line (SUM) where they
       only needed "a message". NEW:
@@ -450,12 +466,13 @@ def main():
 
     # ── v1.3 (ROUTE.3): classes, holds, bundles, order, investigations ──────────────────────────────────────────
     route3(ar)
+    route4(ar)
 
     print("")
     if FAILS:
         print("FAILED: {}".format(", ".join(FAILS)))
         return 1
-    print("ALL PASS (25)")
+    print("ALL PASS (29)")
     return 0
 
 
@@ -513,13 +530,13 @@ def route3(ar):
     t_ext = CLK.t
     run_until(r, CLK.t + 120, step=0.5)
     texts = [t for _, t in p.sent]
-    fold = [(ts, t) for ts, t in p.sent if "needed a retry" in t]
+    fold = [(ts, t) for ts, t in p.sent if "CLOSED" in t]
     ok15 = (len(texts) == 2 and texts[0] == CVX_ENT["text"] and len(fold) == 1
-            and not any("stays OPEN" in t for t in texts)
-            and "CVX CLOSED runaway_continuation | pnl=$-8.00" in fold[0][1] and "[LIVE]" in fold[0][1]
-            and "531937797 ended Cancelled unfilled" in fold[0][1] and "trade 9bc79f50" in fold[0][1]
-            and fold[0][0] - t_ext <= 2.0 and inv.calls == []
-            and [d["decision"] for d in r.decisions if d["decision"] in ("hold", "fold", "escalate")] == ["hold", "fold"])
+            and not any("stays OPEN" in t or "needed a retry" in t or "NOT FILLED" in t for t in texts)
+            and fold[0][1] == "[LIVE] " + CVX_EXT["text"] + " \u00b7 close took 2 tries"
+            and fold[0][0] - t_ext <= ar.ROUTINE_BUNDLE_S + 2.0 and inv.calls == []
+            and [d["decision"] for d in r.decisions if d["decision"] in ("hold", "fold", "escalate")] == ["hold", "fold"]
+            and any(d["decision"] == "fold" and d["ids"] == ["CVX|28cd682.3", "CVX|28cd682.4"] for d in r.decisions))
     check("A15", ok15, "texts=%r inv=%r" % (texts, inv.calls))
     if fold:
         print("      example (A15):\n        " + "\n        ".join(fold[0][1].splitlines()))
@@ -541,8 +558,10 @@ def route3(ar):
     run_until(r, CLK.t + 5)
     late = dict(CVX_EXT, id="28cd682.9", ts=CLK.t)
     r.ingest_alert("CVX", late)
+    t_late = CLK.t
     run_until(r, CLK.t + ar.ROUTINE_BUNDLE_S + 2)
-    ok16 = ok16 and "this closes trade 9bc79f50" in p.sent[-1][1]
+    ok16 = (ok16 and len(p.sent) == 3 and p.sent[-1][1].startswith("\u2705 resolved: CVX 9bc79f50 closed")
+            and "pnl=$-8.00" in p.sent[-1][1] and p.sent[-1][0] - t_late <= 2.0)
     check("A16", ok16, "early=%d texts=%r inv=%r" % (early, [t for _, t in p.sent], inv.calls))
 
     # A17 — out of order: (a) the close arrives BEFORE its retry page -> still one fold; (b) two trade events of one box
@@ -571,7 +590,7 @@ def route3(ar):
     r.ingest_alert("QQQ", rec("QQQ", "MSG", text="EMERGENCY flatten failed", ts=T0 + 45))
     run_until(r, CLK.t + 5)
     d = [t for _, t in p.sent]
-    ok17 = (len(a) == 1 and "needed a retry" in a[0] and "stays OPEN" not in a[0]
+    ok17 = (len(a) == 1 and a[0] == "[LIVE] " + CVX_EXT["text"] + " \u00b7 close took 2 tries"
             and len(b) == 3 and "SOFI CALL 14.0" in b[1] and "SOFI CLOSED" in b[2] and b[2].startswith("[PAPER]")
             and len(c_sent) == 1 and "CLOSED" in c_sent[0] and len(c_dec) == 1
             and d == ["QQQ older summary", "EMERGENCY flatten failed"])
@@ -790,6 +809,177 @@ def route3(ar):
     c_ok = early == 0 and len(c_sent) == 1 and "control acking again on 3 boxes (CVX, NFLX, QQQ)" in c_sent[0]
     check("A25", a_ok and b_ok and c_ok, "a=%r/%r/%r b=%r c=%r early=%d" % (took_net, inv.calls, a_ok, b_sent, c_sent,
                                                                             early))
+
+
+# v1.4 (ROUTE.4): the 12-02 / 12-03 sequences, as control's spool holds them (data/alert_router/spool-2026-12-0[23])
+NF_TXT = ("\U0001F6A8 LIVE close NOT FILLED by deadline %s (order %s ended Cancelled, zero fills) \u2014 position stays "
+          "OPEN; re-pricing and retrying")
+
+
+def _r(box, rid, code, ts, text, ref="", via="control"):
+    return {"id": rid, "code": code, "ref": ref, "sym": box, "via": via, "crit": via == "direct", "ts": ts,
+            "text": text}
+
+
+NFLX_SEQ = [_r("NFLX", "29c2803.2", "ENT", 1796222227.437, "\U0001F4C8 [LIVE] NFLX PUT 60.0 \u00d724 @ $0.60 total=$1440 "
+               "| 12/02 09:37 ET", ref="da5b1fc0"),
+            _r("NFLX", "29c2803.3", "MSG", 1796222475.264, NF_TXT % ("da5b1fc0", "532419963")),
+            _r("NFLX", "29c2803.4", "MSG", 1796222488.439, "\U0001F6A8 LIVE stop da5b1fc0 (hard_stop_19% pnl=-28.3%): "
+               "stop escalation: 2 unfilled passes - at the bid 0.41 (LIVE.6)"),
+            _r("NFLX", "29c2803.5", "EXT", 1796222490.925, "\u274c NFLX CLOSED runaway_continuation | pnl=$-437.04 | "
+               "12/02 09:41 ET", ref="da5b1fc0")]
+CVX2_SEQ = [_r("CVX", "28f2802.2", "ENT", 1796223807.637, "\U0001F4C8 [LIVE] CVX CALL 217.5 \u00d78 @ $1.88 total=$1504 | "
+               "12/02 10:03 ET", ref="1389cf90"),
+            _r("CVX", "28f2802.3", "MSG", 1796224393.088, NF_TXT % ("1389cf90", "532472194")),
+            _r("CVX", "28f2802.4", "EXT", 1796224430.634, "\u274c CVX CLOSED runaway_continuation | pnl=$-32.00 | 12/02 "
+               "10:13 ET", ref="1389cf90")]
+QQQ3_SEQ = [_r("QQQ", "29c7981.2", "ENT", 1796308700.331, "\U0001F4C8 [LIVE] QQQ CALL 667.0 \u00d73 @ $2.75 total=$825 | "
+               "12/03 09:38 ET", ref="278cb050"),
+            _r("QQQ", "29c7981.3", "MSG", 1796308758.274, NF_TXT % ("278cb050", "532890767")),
+            _r("QQQ", "29c7981.4", "EXT", 1796308767.167, "\u274c QQQ CLOSED runaway_continuation | pnl=$-24.00 | 12/03 "
+               "09:39 ET", ref="278cb050")]
+SOFI_SEQ = [_r("SOFI", "2af79a7.2", "ENT", 1796311327.18, "\U0001F4C8 [LIVE] SOFI CALL 14.0 \u00d7139 @ $0.07 total=$973 | "
+               "12/03 10:22 ET", ref="3d5e3def"),
+            _r("SOFI", "2af79a7.3", "MSG", 1796312229.608, NF_TXT % ("3d5e3def", "532978835")),
+            _r("SOFI", "2af79a7.4", "MSG", 1796312317.199, "\U0001F6A8 LIVE close STILL NOT FILLED after 90 s 3d5e3def "
+               "(runaway_fizzle: higher_low_broken 13.58<13.61; vwap_recross 13.58 vs 13.63; acceptance_decay delta=-0.41 "
+               "recent=0.13): 139 of 139 contract(s) still OPEN; close order(s) 532978835, 532979187, 532979506, "
+               "532979839, 532980166, 532980590, 532980886, 532981215; mark 0.08; last limit 0.08; first attempt "
+               "10:36:58 ET (99 s ago); the box keeps retrying", via="direct"),
+            _r("SOFI", "2af79a7.5", "EXT", 1796312332.866, "\u2705 SOFI CLOSED runaway_continuation | pnl=+$0.00 | 12/03 "
+               "10:38 ET", ref="3d5e3def")]
+
+
+def replay_seq(ar, seq, inv=None, spawn=None, tail=150.0, state=None, spool=False):
+    """Each record delivered at its box ts + 4 ms (the spool's arrival lag), the clock running between."""
+    r, p = mk3(seq[0]["ts"] + 0.004, inv=inv, spawn=spawn, state=state, spool=spool)
+    for x in seq:
+        run_until(r, x["ts"] + 0.004, step=0.25)
+        r.ingest_alert(x["sym"], dict(x))
+    run_until(r, CLK.t + tail, step=0.5)
+    return r, p
+
+
+def route4(ar):
+    # A26 — 12-02 NFLX: retry + stop escalation + close -> the ENT line and ONE close line with both suffixes
+    inv = FakeInv()
+    r, p = replay_seq(ar, NFLX_SEQ, inv=inv)
+    texts = [t for _, t in p.sent]
+    dec = [d["decision"] for d in r.decisions if d["decision"] in ("hold", "hold_join", "fold", "escalate", "stale")]
+    want = "[LIVE] " + NFLX_SEQ[3]["text"] + " \u00b7 close took 2 tries \u00b7 stop escalated to the bid"
+    ok26 = (texts == [NFLX_SEQ[0]["text"], want] and inv.calls == [] and dec == ["hold", "hold_join", "fold"]
+            and not any("stop escalation" in t or "NOT FILLED" in t for t in texts))
+    check("A26", ok26, "texts=%r dec=%r inv=%r" % (texts, dec, inv.calls))
+    if len(texts) == 2:
+        print("      example (A26): " + texts[1])
+
+    # A27 — 12-02 CVX (37.5 s, inside the hold) and 12-03 QQQ (8.9 s): the close line with the suffix, nothing else
+    out = {}
+    for name, seq in (("CVX", CVX2_SEQ), ("QQQ", QQQ3_SEQ)):
+        inv = FakeInv()
+        r, p = replay_seq(ar, seq, inv=inv)
+        out[name] = ([t for _, t in p.sent], inv.calls,
+                     [d["decision"] for d in r.decisions if d["decision"] in ("hold", "fold", "escalate")])
+    ok27 = all(v[0] == [s[0]["text"], "[LIVE] " + s[2]["text"] + " \u00b7 close took 2 tries"] and v[1] == []
+               and v[2] == ["hold", "fold"] for v, s in ((out["CVX"], CVX2_SEQ), (out["QQQ"], QQQ3_SEQ)))
+    check("A27", ok27, "out=%r" % out)
+
+    # A28 — 12-03 SOFI: escalated at 40 s + the finding; the box's 90 s net deduped; ONE all-clear at the close
+    inv = FakeInv(answer=("SOFI: trade 3d5e3def (LIVE call 14.0 x139) is STILL OPEN in the box's book.", True))
+    r, p = replay_seq(ar, SOFI_SEQ, inv=inv)
+    texts = [t for _, t in p.sent]
+    t_ext = SOFI_SEQ[3]["ts"]
+    res = [(ts, t) for ts, t in p.sent if t.startswith("\u2705 resolved")]
+    a_ok = (len(texts) == 4 and texts[0] == SOFI_SEQ[0]["text"] and "LIVE close NOT resolved 40 s" in texts[1]
+            and texts[2].startswith("\U0001F50E re: SOFI") and "CHECK TASTYTRADE NOW" in texts[2]
+            and texts[3] == "\u2705 resolved: SOFI 3d5e3def closed 139 @ $0.07 (103 s after the alert) \u00b7 pnl=+$0.00"
+            and len(res) == 1 and res[0][0] - t_ext <= 2.0 and len(inv.calls) == 1
+            and not any("STILL NOT FILLED" in t or "SOFI CLOSED" in t for t in texts)
+            and [d["decision"] for d in r.decisions if d["decision"] in (
+                "hold", "escalate", "critical_direct", "investigate_dedup", "resolved")] ==
+            ["hold", "escalate", "critical_direct", "investigate_dedup", "resolved"])
+    # the same with a slow investigation: still open at the close -> no ack / timeout after the all-clear, the late
+    # finding logged only
+    jobs = []
+    r, p = replay_seq(ar, SOFI_SEQ, inv=FakeInv(), spawn=jobs.append, tail=ar.INVESTIGATE_BUDGET_S + 20)
+    if jobs:
+        jobs.pop(0)()
+    run_until(r, CLK.t + 3)
+    slow = [t for _, t in p.sent]
+    b_ok = (len(slow) == 4 and "NOT resolved" in slow[1] and slow[2].startswith("\U0001F50E Control has it: SOFI")
+            and slow[3].startswith("\u2705 resolved: SOFI 3d5e3def")
+            and not any("No finding within" in t or "re: SOFI" in t for t in slow)
+            and any(d["decision"] == "finding_after_resolved" for d in r.decisions)
+            and any(d["decision"] == "investigate_resolved" for d in r.decisions))
+    check("A28", a_ok and b_ok, "texts=%r inv=%r slow=%r" % (texts, inv.calls, slow))
+    if res:
+        print("      example (A28): " + res[0][1])
+
+    # A29 — (a) a stop escalation page alone, unresolved -> escalated at TRANSIENT_HOLD_S; (b) a critical of the box
+    # is never held while a stop page is; (c) the all-clear goes after the box's older digest events; (d) a retry page
+    # of an escalated trade is part of the escalation; (e) every fold / suppression is a decisions-log row
+    inv = FakeInv()
+    stop = NFLX_SEQ[2]
+    r, p = mk3(stop["ts"] + 0.004, inv=inv)
+    r.ingest_alert("NFLX", dict(stop))
+    run_until(r, CLK.t + ar.TRANSIENT_HOLD_S - 0.5)
+    early = len(p.sent)
+    run_until(r, CLK.t + 5)
+    a_sent = [t for _, t in p.sent]
+    a_ok = (early == 0 and len(a_sent) == 2 and "NOT resolved 40 s after the box escalated its stop (trade da5b1fc0)"
+            in a_sent[0] and "at the bid 0.41" in a_sent[0] and inv.calls and inv.calls[0][1] == "da5b1fc0")
+    # (d) the box's retry page for the escalated trade arrives later: not sent, not re-escalated
+    r.ingest_alert("NFLX", dict(NFLX_SEQ[1], id="29c2803.31", ts=CLK.t))
+    run_until(r, CLK.t + ar.TRANSIENT_HOLD_S + 5)
+    d_ok = (len(p.sent) == 2 and any(d["decision"] == "hold_after_escalation" for d in r.decisions)
+            and len(inv.calls) == 1)
+    # (b) + (c)
+    r, p = mk3(T0 + 3000, inv=FakeInv(answer=("TSLA: x.", None)))
+    r.ingest_alert("TSLA", rec("TSLA", "ENT", ref="abcd1234", text="\U0001F4C8 [LIVE] TSLA CALL 400.0 \u00d75 @ $2.00",
+                               ts=CLK.t))
+    CLK.t += 1
+    r.ingest_alert("TSLA", rec("TSLA", "MSG", ts=CLK.t, text="\U0001F6A8 LIVE stop abcd1234 (hard_stop): stop "
+                               "escalation: 3 unfilled passes - MARKET (LIVE.6)"))
+    CLK.t += 1
+    r.ingest_alert("TSLA", rec("TSLA", "MSG", via="direct", ts=CLK.t, text="\U0001F6A8 LIVE close STILL NOT FILLED "
+                               "after 90 s abcd1234 (hard_stop): 5 of 5 contract(s) still OPEN; the box keeps retrying"))
+    r.tick()
+    b_first = [t for _, t in p.sent]
+    CLK.t += 1
+    r.ingest_alert("TSLA", rec("TSLA", "EXT", ref="abcd1234", ts=CLK.t,
+                               text="\u274c TSLA CLOSED runaway_continuation | pnl=$-505.00"))
+    run_until(r, CLK.t + ar.ROUTINE_BUNDLE_S + 5)
+    o = [t.split("\n")[0] for _, t in p.sent]
+    i_ent = next((i for i, t in enumerate(o) if "TSLA CALL 400.0" in t), -1)
+    i_res = next((i for i, t in enumerate(o) if t.startswith("\u2705 resolved: TSLA abcd1234 closed 5 @ $0.99")), -1)
+    bc_ok = (len(b_first) == 1 and "TSLA CALL 400.0" in b_first[0] and -1 < i_ent < i_res
+             and sum(1 for t in o if t.startswith("\u2705 resolved")) == 1 and not any("TSLA CLOSED" in t for t in o)
+             and not any("STILL NOT FILLED" in t for t in o))
+    # (c2) the all-clear goes after an OLDER digest event of the same box still waiting in the bundle
+    r, p = mk3(T0 + 3500, inv=FakeInv(answer=("AMZN: x.", None)))
+    r.ingest_alert("AMZN", dict(CVX_NF, id="am.nf", sym="AMZN", ts=CLK.t,
+                                text=CVX_NF["text"].replace("9bc79f50", "aaaa7777")))
+    run_until(r, CLK.t + ar.TRANSIENT_HOLD_S + 3)
+    r.ingest_alert("AMZN", rec("AMZN", "ENT", ref="aaaa8888", ts=CLK.t, text="\U0001F4C8 [PAPER] AMZN CALL 230.0"))
+    CLK.t += 2
+    r.ingest_alert("AMZN", rec("AMZN", "EXT", ref="aaaa7777", ts=CLK.t, text="\u274c AMZN CLOSED x | pnl=$-10.00"))
+    run_until(r, CLK.t + ar.ROUTINE_BUNDLE_S + 5)
+    o2 = [t.split("\n")[0] for _, t in p.sent]
+    i_e2 = next((i for i, t in enumerate(o2) if "AMZN CALL 230.0" in t), -1)
+    i_r2 = next((i for i, t in enumerate(o2) if t.startswith("\u2705 resolved: AMZN aaaa7777")), -1)
+    bc_ok = bc_ok and -1 < i_e2 < i_r2
+    # (e) the decisions log on disk carries every fold / suppression of the four replays
+    sd = tempfile.mkdtemp(dir=TMP)
+    for seq in (NFLX_SEQ, CVX2_SEQ, QQQ3_SEQ, SOFI_SEQ):
+        replay_seq(ar, seq, inv=FakeInv(), state=sd, spool=True)
+    rows = [json.loads(x) for f in sorted(os.listdir(os.path.join(sd, "decisions")))
+            for x in open(os.path.join(sd, "decisions", f))]
+    ids_logged = {i for x in rows for i in x["ids"]}
+    every = [x["id"] for s in (NFLX_SEQ, CVX2_SEQ, QQQ3_SEQ, SOFI_SEQ) for x in s]
+    e_ok = (all(any(i.endswith("|" + x) for i in ids_logged) for x in every)
+            and sum(1 for x in rows if x["decision"] == "fold") == 3
+            and sum(1 for x in rows if x["decision"] == "resolved") == 1)
+    check("A29", a_ok and d_ok and bc_ok and e_ok, "a=%r/%r d=%r bc=%r/%r/%r e=%r" % (a_ok, a_sent, d_ok, b_first, o, o2, e_ok))
 
 
 def box_route_probe():

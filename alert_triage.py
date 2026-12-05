@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/alert_triage.py — v1.2
+day_trader_pro/alert_triage.py — v1.3
+v1.3  2026-12-03  dtp r597 / ROUTE.4 — THE STOP ESCALATION PAGE IS A TRANSIENT TOO. The operator, 2026-12-03 (REC-
+      20261203-2): "I'm still getting unusual alerts when the bot is walking the order ladder. It freaks out when we
+      don't get a fill on the first or second rung. That's expected behavior". OTV5 exit_engine's LIVE.6 stop pages
+      ("LIVE stop <ref> (<reason>): stop escalation: N unfilled passes - at the bid X (LIVE.6)", ".. no fresh bid -
+      MARKET", "N passes unfilled - crossing with a MARKET order") were OTHER and reached the group feed (12-02 NFLX
+      da5b1fc0). NEW STOP_ESC_RE (word for word): classify -> TRANSIENT (class transient, feed hold), so the router
+      folds it into the trade's close line or, unresolved, escalates it as before; stop_escalation(text) -> "the bid"
+      / "the ask" / "market" / None names where it went; REF_RE also reads "LIVE stop <ref>". Nothing else moves.
 v1.2  2026-12-01  dtp r592 / ROUTE.3 — EVERY ALERT HAS A CLASS: CRITICAL, TRANSIENT, ROUTINE OR INFO. The operator,
       2026-12-01, after CVX 9bc79f50's "LIVE close NOT FILLED .. position stays OPEN; re-pricing and retrying" reached
       Telegram AFTER the "CVX CLOSED" it was resolved by (3 s later): "I want them triaged, bundled & or
@@ -76,7 +84,7 @@ from datetime import datetime
 
 import config
 
-__version__ = "1.2"
+__version__ = "1.3"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 KILL_FILE = "TRIAGE_OFF"                # in STATE_DIR: present -> classify and write the inbox, act on nothing
@@ -114,8 +122,12 @@ TRANSIENT_RE = re.compile(r"LIVE close NOT FILLED by deadline|LIVE close UNFILLE
                           r"LIVE close [0-9a-f]{6,8}: (?:NO MARK\b[^\n]*retrying each tick|the kept close order\b"
                           r"[^\n]*could not be read|reply lost and the broker's book is UNREADABLE|reply lost, no order "
                           r"in the book, and the positions are UNREADABLE)|Exit NOT confirmed for [0-9a-f]{6,8}")
+# v1.3 (ROUTE.4): OTV5 exit_engine's LIVE.6 stop escalation pages, word for word (the floor-policy stop walking to the
+# touch, then MARKET). Expected ladder behaviour: held and folded into the close like a retry, escalated if unresolved.
+STOP_ESC_RE = re.compile(r"LIVE stop [0-9a-f]{6,8} \([^\n]*\): (?:stop escalation: \d+ unfilled passes|"
+                         r"\d+ passes unfilled - crossing with a MARKET order)")
 REF_RE = re.compile(r"(?:LIVE close(?: NOT FILLED by deadline| UNFILLED at deadline| REJECTED| REFUSED|"
-                    r" STILL NOT FILLED after \d+ s)?|Exit NOT confirmed for)\s+([0-9a-f]{8})\b")
+                    r" STILL NOT FILLED after \d+ s)?|Exit NOT confirmed for|LIVE stop)\s+([0-9a-f]{8})\b")
 DISK_RE = re.compile(r"\bDISK\b", re.IGNORECASE)
 REFUSED_RE = re.compile(r"SESSION_LIMIT|sessions has exceeded", re.IGNORECASE)
 REQUESTED_STOP_RE = re.compile(r"shutdown|requested|SIGTERM|midnight|halt|self[_ -]?close|eod|instance stop|update|"
@@ -175,7 +187,7 @@ def classify(rec):
         return "CRITICAL"
     if code == "ADP" and not paper_box(rec):                    # v1.1: an adoption on a live (or unsaid) box
         return "CRITICAL"
-    if TRANSIENT_RE.search(text):                               # v1.2
+    if TRANSIENT_RE.search(text) or STOP_ESC_RE.search(text):  # v1.2; v1.3 the stop escalation
         return "TRANSIENT"
     if code == "DSK" or DISK_RE.search(text):
         return "DISK"
@@ -207,6 +219,18 @@ def alert_class(rec):
     """-> critical | transient | routine | info (v1.2). A pure function of the record: the router uses it even with
     no triage (a replay, a triage that raised)."""
     return CLASS_OF.get(classify(rec), "info")
+
+
+def stop_escalation(text):
+    """v1.3: where a LIVE.6 stop escalation page says the stop went: "the bid" / "the ask" / "market"; None if the
+    words are not a stop escalation page."""
+    t = str(text or "")
+    if not STOP_ESC_RE.search(t):
+        return None
+    if "MARKET" in t:
+        return "market"
+    m = re.search(r"- at the (bid|ask)\b", t)
+    return ("the " + m.group(1)) if m else "the touch"
 
 
 def trade_ref(rec):
