@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_dxlink_assign.py  v1.1
+day_trader_pro/tests/check_dxlink_assign.py  v1.2
+v1.2  2026-12-04  dtp r598 / BLIND.2 — a box can be moved off a node during the session (dxlink_assign v1.3).
+  D4  READ_SCRIPT also reads today's assigned node from the box's dxlink_assign.json (None for another day)
+  D10 plan_reassign(): the named box and every box on an `avoid` node (connected or assigned) move; every other box
+      keeps its node and counts toward the load; a target never gets its own current / assigned node while another
+      is up; holding boxes first; no up node -> left with the reason. reassign(): writes ONLY the targets (the real
+      WRITE_SCRIPT under a scratch HOME), one "DXLINK REASSIGN" line; a dry run writes nothing; a failure is {}
+  D11 the 12-03 morning: 9 boxes on 129.153.134.53 x3 / 23.20.208.187 x3 / 54.92.131.205 x3; 129.153.134.53 DOWN
+      -> only NFLX, SPX and the third box on it move, onto the two up nodes; the CLI --reassign / --avoid parses
 v1.1  2026-11-07  dtp r525 / FEED.15b — THE ASSIGNMENT GOES LIVE, DELIVERED AS EACH BOX COMES UP.
   D7  run_window(): passes repeat until every running/expected box has its file; a box whose ssh is not up yet, or
       that reaches running late, is written on a later pass; a written box keeps its node and is never written twice;
@@ -103,8 +111,15 @@ c.commit()
 c.close()
 rc, so, se = local_ssh("127.0.0.1", A._cmd(A.READ_SCRIPT))
 r4 = A._tagged(so, "ASSIGN_READ")
-ck("D4", rc == 0 and r4 == {"v": 1, "open": 1, "node": None} and len([l for l in so.splitlines() if l.strip()]) == 1,
-   "rc=%s read=%s lines=%d" % (rc, r4, len(so.splitlines())))
+fpa = os.path.join(home, A.ASSIGN_REL_PATH)
+saved_a = open(fpa).read()
+json.dump(dict(json.loads(saved_a), date="2020-01-01"), open(fpa, "w"))
+_rc_old, so_old, _se = local_ssh("127.0.0.1", A._cmd(A.READ_SCRIPT))
+open(fpa, "w").write(saved_a)
+r4_old = A._tagged(so_old, "ASSIGN_READ")
+ck("D4", rc == 0 and r4 == {"v": 1, "open": 1, "node": None, "assigned": N2}
+   and len([l for l in so.splitlines() if l.strip()]) == 1 and (r4_old or {}).get("assigned") is None,
+   "rc=%s read=%s old-day=%s lines=%d" % (rc, r4, r4_old, len(so.splitlines())))
 
 # ── D5: run() ────────────────────────────────────────────────────────────────────────────────────────────
 calls, posts = [], []
@@ -274,6 +289,51 @@ A.run_window = _rw
 ck("D9", r9a == 0 and len(seen9) == 2 and seen9[0]["apply"] is False and seen9[1]["apply"] is True
    and seen9[1]["every"] == 15 and seen9[1]["until"] == "09:25",
    "holiday rc=%s calls=%s" % (r9a, [(k["apply"], k["until"], k["every"]) for k in seen9]))
+
+# ── D10 / D11: reassign during the session (v1.3) ─────────────────────────────────────────────────────────
+bx = [{"sym": "AMZN", "open": 0, "node": N1, "assigned": N1}, {"sym": "CVX", "open": 1, "node": N3, "assigned": N3},
+      {"sym": "NFLX", "open": 0, "node": N3, "assigned": N3}, {"sym": "QQQ", "open": 0, "node": N2, "assigned": N2},
+      {"sym": "SPX", "open": 0, "node": N2, "assigned": None}]
+p1, l1 = A.plan_reassign(bx, [N1, N2, N3], syms=["QQQ"])
+p2, l2 = A.plan_reassign(bx, [N1, N2], avoid=[N3])
+p3, l3 = A.plan_reassign(bx, [N3], avoid=[N3])
+p4, _l4 = A.plan_reassign(bx, [N2], syms=["QQQ"])
+wrote10 = []
+
+
+def ssh10(ip, command, timeout=None):
+    wrote10.append(ip)
+    return local_ssh(ip, command, timeout)
+
+
+posts10 = []
+obx = [dict(b, ip="127.0.0.%d" % (i + 1)) for i, b in enumerate(bx)]
+res10 = A.reassign(avoid=[N3], why="t", nodes=[N1, N2], boxes=obx, ssh_run=ssh10,
+                   enqueue=lambda line, source="": posts10.append(line))
+dry10 = A.reassign(avoid=[N3], why="t", apply=False, nodes=[N1, N2], boxes=obx, ssh_run=ssh10, enqueue=False)
+boom10 = A.reassign(syms=["NFLX"], nodes=[N1], boxes=[{"sym": "NFLX"}], ssh_run=lambda *a, **k: 1 / 0, enqueue=False)
+ck("D10", p1 == {"QQQ": N1} and not l1 and p2 == {"CVX": N1, "NFLX": N1} and not l2 and p3 == {} and set(l3) == {"CVX", "NFLX"}
+   and p4 == {"QQQ": N2} and sorted(res10) == ["CVX", "NFLX"] and all(r["ok"] for r in res10.values())
+   and len(wrote10) == 2 and len(posts10) == 1 and posts10[0].startswith("DXLINK REASSIGN written")
+   and "NFLX %s -> %s" % (N3, N1) in posts10[0] and all(not r["ok"] for r in dry10.values()) and len(wrote10) == 2
+   and boom10 == {},
+   "p1=%s p2=%s p3=%s/%s p4=%s res=%s posts=%s dry=%s boom=%s" % (p1, p2, p3, l3, p4, res10, posts10, dry10, boom10))
+
+A129, A23, A54 = "129.153.134.53", "23.20.208.187", "54.92.131.205"
+morning = {"SPX": A129, "NFLX": A129, "UNH": A129, "AMZN": A23, "GOOGL": A23, "CVX": A23, "QQQ": A54, "SOFI": A54,
+           "TSLA": A54}
+b11 = [{"sym": s, "open": 0, "node": n, "assigned": n} for s, n in sorted(morning.items())]
+p11, l11 = A.plan_reassign(b11, [A23, A54], avoid=[A129])
+seen11 = []
+_orig_run = A.reassign
+A.reassign = lambda **k: seen11.append(k) or {}
+rc11 = A.main(["--reassign", "nflx,SPX", "--avoid", A129])
+A.reassign = _orig_run
+load = {n: sum(1 for s in morning if (p11.get(s) or morning[s]) == n) for n in (A23, A54)}
+ck("D11", set(p11) == {"SPX", "NFLX", "UNH"} and A129 not in p11.values() and not l11 and load == {A23: 5, A54: 4}
+   and rc11 == 0 and seen11 and seen11[0]["syms"] == ["NFLX", "SPX"] and seen11[0]["avoid"] == [A129]
+   and seen11[0]["apply"] is False,
+   "picks=%s load=%s cli=%s" % (p11, load, seen11))
 
 print()
 if FAILS:

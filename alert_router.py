@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# day_trader_pro/alert_router.py — v0.5.2
+# day_trader_pro/alert_router.py — v0.5.3
+# v0.5.3 (2026-12-04) — dtp r598 / BLIND.2 — THE PROBE'S "NODE DOWN" REACHES THE TRIAGE, AND A BLIND LIVE BOX IS NOT A
+#   TRADE INVESTIGATION (INCIDENT BLIND_20261203; REC-20261203-11). ingest_status(): a status line naming "DXLINK NODE
+#   <ip> DOWN" (tools/dxlink_probe.update's words) is handed to Triage.on_node_down(ip) (alert_triage v1.4: in RTH every
+#   box on that node is reassigned at once) and is still sent as before. _place(): a BLD the triage calls critical is
+#   investigated (alert_investigate: trades.db + journal) only when it is BLIND_OPEN (positions) - a BLIND_LIVE (a LIVE
+#   box blind > 120 s, no position; re-raised every 15 min by OTV5 r176) is the triage's feed recovery, whose own
+#   investigation is the feed journal, so 24 re-raises do not spend 24 claude reads. Nothing else moves.
 # v0.5.2 (2026-12-03) — dtp r597 / ROUTE.4 — A RESOLVED RETRY IS SILENT, AND AN ESCALATED TRADE GETS ONE ALL-CLEAR. The
 #   operator, 2026-12-03 (REC-20261203-2): "I'm still getting unusual alerts when the bot is walking the order ladder.
 #   It freaks out when we don't get a fill on the first or second rung. That's expected behavior--we're not always
@@ -148,7 +155,7 @@ import alert_triage
 import config
 import ettime
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 
@@ -418,7 +425,7 @@ class Router:
         now_crit = feed == "now" or bool(CRIT_RE.search(rec.get("text", "")))     # v0.4.1: the triage's "now"
         cls = self._class(rec, now_crit)                                         # v0.5.0
         if code in EPISODE_CODES:
-            if cls == "critical":                     # BLIND with positions: the episode as before + a follow-up
+            if cls == "critical" and self._blind_open(rec):    # BLIND with positions: as before + a follow-up
                 self._investigate(box, rec, now, why="BLIND with open positions")
             return self._blind(box, rec, now)
         if code == "SEE":
@@ -460,6 +467,14 @@ class Router:
             return alert_triage.alert_class(rec)
         except Exception:                                       # noqa: BLE001 - an unknown record keeps the old path
             return "info"
+
+    @staticmethod
+    def _blind_open(rec):
+        """v0.5.3: a BLD the triage types BLIND_OPEN (not BLIND_LIVE); an unreadable record keeps the old path."""
+        try:
+            return alert_triage.classify(rec) != "BLIND_LIVE"
+        except Exception:                                       # noqa: BLE001
+            return True
 
     @staticmethod
     def _ref(rec):
@@ -940,6 +955,12 @@ class Router:
         kind = st.get("kind") if st.get("kind") in STATUS_KINDS else "info"
         text = str(st.get("text", "")).strip()
         boxes = [str(b) for b in (st.get("boxes") or [])]
+        m = alert_triage.NODE_DOWN_RE.search(text)                     # v0.5.3: the probe's node DOWN -> reassign
+        if m and self.triage is not None and not self._replaying:
+            try:
+                self.triage.on_node_down(m.group(1), text=text)
+            except Exception as e:                                     # noqa: BLE001 - the line is still sent
+                self.log("node-down hand-off failed (%s)" % type(e).__name__)
         with self.lock:
             ep = self._episode_for(cause=st.get("cause"), boxes=boxes) if (st.get("cause") or boxes) else None
             if kind == "working" and ep is not None and not ep.announced:

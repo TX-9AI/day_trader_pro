@@ -1,6 +1,20 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/dxlink_assign.py — v1.2
+day_trader_pro/tools/dxlink_assign.py — v1.3
+v1.3  2026-12-04  dtp r598 / BLIND.2 — A BOX CAN BE MOVED OFF A NODE DURING THE SESSION (INCIDENT BLIND_20261203;
+      REC-20261203-10, -11). At 09:37 ET 12-03 node 129.153.134.53 died with NFLX (LIVE) and SPX on it; control's probe
+      saw it DOWN at 09:39 but this tool only ran 09:16-09:25, so nothing moved them and they stayed blind until 15:45.
+      NEW reassign(syms, avoid, why): one pass over the running fleet (observe(): the same read-only ssh read), the
+      TARGETS are the named boxes plus every box whose last connected node or today's assigned node is in `avoid`;
+      every other box keeps its node and counts toward the load; each target gets the least-loaded probe-UP node
+      (tools/dxlink_probe.py's status, re-probed read-only when stale) that is neither in `avoid` nor its own current /
+      assigned node (unless no other is up), holding / unknown boxes first, then symbol order; writes ONLY the targets'
+      files (WRITE_SCRIPT, unchanged) and one line to control's alert router ("DXLINK REASSIGN .. NFLX
+      129.153.134.53 -> 23.20.208.187 (why)"). OTV5 candle_feed reads the file at every dial and dials an un-rested
+      assigned node first, so the box moves on its next retry (no restart here). READ_SCRIPT also reads the box's
+      assignment file (today's node, else None; read only). alert_triage v1.4 calls it after a feed restart that did
+      not bring the bars back, and when the probe reports a node DOWN in RTH. CLI: --reassign SYM[,SYM] [--avoid IP]
+      (dry run unless --apply). Same NEVERs.
 v1.2  2026-11-08  dtp r539 / TIMER.1 — the summary line goes to control's alert router through dxlink_probe.enqueue
       (alert_router.post_status "info"); tools/feed_triage.py and its outbox are deleted (the operator, 2026-11-08:
       "It should be reactionary, by event type—not run every minute looking for problems").
@@ -65,7 +79,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
 
-__version__ = "1.2"
+__version__ = "1.3"
 EVERY_S = 20
 
 ET = ZoneInfo("America/New_York")
@@ -90,6 +104,15 @@ try:
     out["node"] = m[-1] if m else None
 except Exception:
     out["node"] = None
+try:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    with open(os.path.join(H, "data", "dxlink_assign.json"), encoding="utf-8") as fh:
+        a = json.load(fh)
+    today = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+    out["assigned"] = a.get("node") if a.get("date") == today and re.match(r"^\d+\.\d+\.\d+\.\d+$", str(a.get("node"))) else None
+except Exception:
+    out["assigned"] = None
 print("ASSIGN_READ " + json.dumps(out))
 '''
 
@@ -186,7 +209,8 @@ def observe(timeout=60):
     for s, ip in running:
         rc, so, _se = res.get(s, (255, "", ""))
         d = _tagged(so, "ASSIGN_READ") or {}
-        boxes.append({"sym": s, "ip": ip, "open": d.get("open"), "node": d.get("node"), "read": bool(d)})
+        boxes.append({"sym": s, "ip": ip, "open": d.get("open"), "node": d.get("node"), "read": bool(d),
+                      "assigned": d.get("assigned")})
     return boxes
 
 
@@ -253,6 +277,83 @@ def run(apply=False, now=None, boxes=None, status=None, nodes=None, ssh_run=None
     return 0, picks, wrote
 
 
+def plan_reassign(boxes, nodes, syms=(), avoid=()):
+    """v1.3 (pure) -> ({sym: node} for the TARGETS, {sym: why-not} for targets left alone).
+
+    targets: the boxes named in `syms` plus every box whose last connected node or today's assigned node is in `avoid`.
+    Every other box keeps its node (its assigned node, else its connected node) and counts toward that node's load.
+    Each target, holding / unknown first then symbol order, takes the least-loaded up node not in `avoid` and not its
+    own current / assigned node; if none is left, the least-loaded up node not in `avoid`; with none, it is left."""
+    avoid = set(a for a in avoid if a)
+    pool = sorted(set(n for n in nodes if n) - avoid)
+    syms = set(syms or ())
+    targets = [b for b in boxes if b["sym"] in syms or b.get("node") in avoid or b.get("assigned") in avoid]
+    tset = {b["sym"] for b in targets}
+    load = {n: 0 for n in pool}
+    for b in boxes:
+        if b["sym"] in tset:
+            continue
+        cur = b.get("assigned") or b.get("node")
+        if cur in load:
+            load[cur] += 1
+    out, left = {}, {}
+    order = sorted(targets, key=lambda b: (0 if (b.get("open") is None or (b.get("open") or 0) > 0) else 1,
+                                           str(b["sym"])))
+    for b in order:
+        own = {b.get("node"), b.get("assigned")}
+        cands = [n for n in pool if n not in own] or list(pool)
+        if not cands:
+            left[b["sym"]] = "no up node outside %s" % (", ".join(sorted(avoid)) or "-")
+            continue
+        pick = min(cands, key=lambda n: (load[n], pool.index(n)))
+        out[b["sym"]] = pick
+        load[pick] += 1
+    return out, left
+
+
+def reassign(syms=(), avoid=(), why="", apply=True, now=None, boxes=None, nodes=None, status=None, ssh_run=None,
+             enqueue=None):
+    """v1.3 — move the named boxes, and every box on an `avoid` node, to another up node NOW (one pass). Writes only
+    those boxes' assignment files. -> {sym: {"from": node, "to": node, "ok": bool}} (targets only; a target with no
+    node to go to has "to": None). Never restarts anything; never raises (a failure is {} and one printed line)."""
+    try:
+        now = now or time.time()
+        if nodes is None:
+            nodes = resolve_nodes(status, now)
+        boxes = observe() if boxes is None else boxes
+        picks, left = plan_reassign(boxes, nodes, syms=syms, avoid=avoid)
+        res = {}
+        for b in sorted(boxes, key=lambda x: x["sym"]):
+            if b["sym"] in left:
+                res[b["sym"]] = {"from": b.get("assigned") or b.get("node"), "to": None, "ok": False,
+                                 "note": left[b["sym"]]}
+                continue
+            if b["sym"] not in picks:
+                continue
+            n = picks[b["sym"]]
+            ok = write(b, n, now, ssh_run=ssh_run) if apply else False
+            res[b["sym"]] = {"from": b.get("assigned") or b.get("node"), "to": n, "ok": bool(ok)}
+            print("[assign] reassign %-6s %s -> %-16s (open=%s) %s" % (
+                b["sym"], b.get("assigned") or b.get("node") or "unknown", n, b.get("open"),
+                ("written" if ok else "WRITE FAILED") if apply else "DRY RUN"))
+        line = ("DXLINK REASSIGN %s | %s%s" % (
+            "written" if apply else "planned (dry run)",
+            ", ".join("%s %s -> %s%s" % (s, r["from"] or "?", r["to"] or "nowhere (no up node)",
+                                         "" if (r["ok"] or not apply or not r["to"]) else " WRITE FAILED")
+                      for s, r in sorted(res.items())) or "no box to move",
+            (" (%s)" % why) if why else ""))
+        print("[assign] " + line)
+        if apply and res and enqueue is not False:
+            if enqueue is None:
+                import dxlink_probe
+                enqueue = dxlink_probe.enqueue
+            enqueue(line, source="dxlink_assign")
+        return res
+    except Exception as e:                                                  # noqa: BLE001
+        print("[assign] reassign failed (%s: %s)" % (type(e).__name__, str(e)[:120]))
+        return {}
+
+
 def _hm_epoch(hm, now):
     h, m = (int(x) for x in hm.split(":"))
     d = datetime.fromtimestamp(now, ET)
@@ -312,8 +413,15 @@ def main(argv=None):
     ap.add_argument("--until", metavar="HH:MM", help="v1.1: repeat the pass until every box has its file or this ET "
                                                      "time (the morning service: --apply --until 09:25)")
     ap.add_argument("--every", type=int, default=EVERY_S, help="seconds between passes with --until (20)")
+    ap.add_argument("--reassign", metavar="SYM[,SYM]", help="v1.3: move these boxes (and every box on --avoid) to "
+                                                            "another up node now; dry run unless --apply")
+    ap.add_argument("--avoid", metavar="IP", action="append", default=[], help="v1.3: a node to move boxes off")
     a = ap.parse_args(argv)
     apply = a.apply and not a.dry_run
+    if a.reassign is not None or a.avoid:
+        syms = [s.strip().upper() for s in (a.reassign or "").split(",") if s.strip()]
+        reassign(syms=syms, avoid=a.avoid, why="by hand", apply=apply)
+        return 0
     if a.until:
         import market_calendar
         if not market_calendar.is_trading_day():

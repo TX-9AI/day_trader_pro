@@ -1,6 +1,31 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/alert_triage.py — v1.3
+day_trader_pro/alert_triage.py — v1.4
+v1.4  2026-12-04  dtp r598 / BLIND.2 — A BLIND LIVE BOX IS CRITICAL AFTER 120 s, A FEED RESTART IS PROVEN BY FRESH BARS,
+      AND A DEAD dxLink NODE IS LEFT AT ONCE (INCIDENT BLIND_20261203; REC-20261203-9 control half, -10, -11). At 09:37 ET
+      12-03 node 129.153.134.53 died under NFLX (LIVE) and SPX; their one BOT IS BLIND page (blind 45s, no position)
+      was info; RESTART_FEED ran once at 09:41 and wrote "done" because `systemctl is-active` passed; the probe's
+      "DXLINK NODE 129.153.134.53 DOWN" (09:39) was an info line; both boxes stayed blind until 15:45.
+      (1) NEW type BLIND_LIVE: a BLD with no open position from a LIVE box (paper_box() false), not a drill, blind_for_s
+          > BLIND_LIVE_CRIT_S (120 s, the box's OTV5 r176 alert_route.BLIND_LIVE_CRIT_S) and stamped in RTH -> class
+          critical, feed now, notify; action RESTART_FEED as a BLIND (the box sends these pages itself from OTV5 r176:
+          the > 120 s page and a re-raise every 15 min). Control does not wait for the box: Triage keeps each box's
+          open blind episode (first BLIND .. SIGHT / BOT_UP) and tick() (its own thread, TICK_S) raises a LIVE box's
+          episode CRITICAL once it is blind > 120 s + BLIND_LIVE_SLACK_S (30 s: the box's own page first) in RTH, with
+          no position or with one - inbox notify, one critical line "Control: <SYM> [LIVE] blind N s .. critical".
+      (2) RESTART_FEED IS VERIFIED: after the restart, the box's newest 1m bar (feed_store.db candles ?mode=ro, any
+          symbol: the one socket carries them all) is read every VERIFY_POLL_S until it is within FRESH_BAR_S (180 s,
+          the box's BARS_STALE limit) of the box's clock, for at most VERIFY_S (120 s); a SIGHT from the box counts.
+          Fresh -> "done - fresh 1m bar N s old". Still blind -> the node is REASSIGNED (tools/dxlink_assign.py
+          reassign(): this box to the least-loaded probe-UP node other than its own), the feed restarted AGAIN and
+          verified again: fresh -> "recovered" (a recovered line); still blind -> a CRITICAL "still blind after
+          recovery" line carrying the investigation (feed_facts(): the box's candle-feed journal of the last 6 min,
+          read-only, reduced on control to the nodes dialled and how each failed - nothing else is forwarded). The
+          whole sequence is ONE action against the box's cooldown / daily limit; flatness is proven first, as before.
+      (3) on_node_down(ip): the router hands over the probe's "DXLINK NODE <ip> DOWN" line; in RTH (and with no kill
+          file) every box on that node (last connected or assigned today) is reassigned AT ONCE on its own thread
+          (dxlink_assign.reassign(avoid=[ip])), once per node per NODE_DOWN_GAP_S; the boxes move on their next dial.
+      Gate tests/check_alert_triage.py v1.4 T1 T4 T8 T22-T27 (T25 replays 12-03's NFLX / SPX inbox).
 v1.3  2026-12-03  dtp r597 / ROUTE.4 — THE STOP ESCALATION PAGE IS A TRANSIENT TOO. The operator, 2026-12-03 (REC-
       20261203-2): "I'm still getting unusual alerts when the bot is walking the order ladder. It freaks out when we
       don't get a fill on the first or second rung. That's expected behavior". OTV5 exit_engine's LIVE.6 stop pages
@@ -84,7 +109,7 @@ from datetime import datetime
 
 import config
 
-__version__ = "1.3"
+__version__ = "1.4"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 KILL_FILE = "TRIAGE_OFF"                # in STATE_DIR: present -> classify and write the inbox, act on nothing
@@ -95,6 +120,13 @@ MAX_ACTIONS_PER_BOX_DAY = 3
 DIGEST_HOLD_S = 240.0                   # the 09:15 wake brings 14 boxes up over ~3 min: one message for the wave
 SSH_BUDGET_S = 40
 FLEET_BLIND_MAX = 3                     # more boxes blind at once = an outage at the feed, not a stuck box
+BLIND_LIVE_CRIT_S = 120.0               # v1.4: a LIVE box blind longer than this in RTH is critical (OTV5 r176 parity)
+BLIND_LIVE_SLACK_S = 30.0               # v1.4: control's own escalation waits this past it for the box's own page
+TICK_S = 5.0                            # v1.4: the episode clock
+VERIFY_S = 120.0                        # v1.4: a restarted feed must show a fresh 1m bar within this
+VERIFY_POLL_S = 15.0
+FRESH_BAR_S = 180.0                     # v1.4: "fresh" = the newest 1m bar this close to the box's clock (BARS_STALE)
+NODE_DOWN_GAP_S = 300.0                 # v1.4: one reassign per DOWN node per this
 
 try:
     from zoneinfo import ZoneInfo
@@ -130,6 +162,7 @@ REF_RE = re.compile(r"(?:LIVE close(?: NOT FILLED by deadline| UNFILLED at deadl
                     r" STILL NOT FILLED after \d+ s)?|Exit NOT confirmed for|LIVE stop)\s+([0-9a-f]{8})\b")
 DISK_RE = re.compile(r"\bDISK\b", re.IGNORECASE)
 REFUSED_RE = re.compile(r"SESSION_LIMIT|sessions has exceeded", re.IGNORECASE)
+NODE_DOWN_RE = re.compile(r"\bDXLINK NODE (\d{1,3}(?:\.\d{1,3}){3}) DOWN\b")   # v1.4: tools/dxlink_probe.update()
 REQUESTED_STOP_RE = re.compile(r"shutdown|requested|SIGTERM|midnight|halt|self[_ -]?close|eod|instance stop|update|"
                                r"restart", re.IGNORECASE)
 
@@ -137,6 +170,7 @@ REQUESTED_STOP_RE = re.compile(r"shutdown|requested|SIGTERM|midnight|halt|self[_
 POLICY = collections.OrderedDict([
     ("CRITICAL",     (None,           "now",    True)),    # HCF EXR SLC RCU, emergency/halt/kill/broker words, ADP live
     ("BLIND_OPEN",   (None,           "now",    True)),    # BLIND with positions: never touched
+    ("BLIND_LIVE",   ("RESTART_FEED", "now",    True)),    # v1.4: a LIVE box blind > 120 s in RTH, no position
     ("BLIND",        ("RESTART_FEED", "group",  False)),   # flat box blind
     ("REFUSED",      (None,           "group",  True)),    # the box switches node itself (FEED.13); a redial adds load
     ("SIGHT",        (None,           "group",  False)),   # sight restored: closes the episode
@@ -180,6 +214,18 @@ def paper_box(rec):
     return rec.get("paper") is True
 
 
+def blind_live(rec):
+    """v1.4: a BLD from a LIVE box (paper_box false), not a drill, blind_for_s > BLIND_LIVE_CRIT_S, stamped in RTH."""
+    try:
+        if paper_box(rec) or rec.get("drill") is True:
+            return False
+        if float(rec.get("blind_for_s") or 0.0) <= BLIND_LIVE_CRIT_S:
+            return False
+        return in_rth(float(rec.get("ts")))
+    except (TypeError, ValueError):
+        return False
+
+
 def classify(rec):
     code = str(rec.get("code") or "MSG").upper()
     text = str(rec.get("text") or "")
@@ -194,7 +240,9 @@ def classify(rec):
     if code == "BLD":
         if isinstance(rec.get("open"), int) and rec["open"] > 0:
             return "BLIND_OPEN"
-        return "REFUSED" if REFUSED_RE.search(str(rec.get("cause", "")) + " " + text) else "BLIND"
+        if REFUSED_RE.search(str(rec.get("cause", "")) + " " + text):
+            return "REFUSED"
+        return "BLIND_LIVE" if blind_live(rec) else "BLIND"              # v1.4
     if code == "SEE":
         return "SIGHT"
     if code == "DN":
@@ -210,7 +258,8 @@ def classify(rec):
 
 # v1.2 (ROUTE.3): the operator's four classes. critical: page now (the box pages it itself too) and investigate;
 # transient: hold for its resolution; routine: bundle; info: the router's usual grouping.
-CLASS_OF = {"CRITICAL": "critical", "BLIND_OPEN": "critical", "TRANSIENT": "transient", "TRADE": "routine",
+CLASS_OF = {"CRITICAL": "critical", "BLIND_OPEN": "critical", "BLIND_LIVE": "critical", "TRANSIENT": "transient",
+            "TRADE": "routine",
             "BLIND": "info", "REFUSED": "info", "SIGHT": "info", "DISK": "info", "BOT_DOWN": "info", "BOT_UP": "info",
             "SUMMARY": "info", "OTHER": "info"}
 
@@ -250,19 +299,70 @@ ACTION_CMD = {
     "START_BOT": "sudo systemctl start optionsbot && sleep 10 && systemctl is-active optionsbot",
     "PURGE": "cd ~/options-trader && timeout 900 python3 warehouse/retention_purge.py; echo rc=$?",
 }
+# v1.4: the box's newest 1m bar and its own clock, read-only (the feed store OTV5 data/candle_feed.py writes)
+BARS_CMD = ("python3 -c \"import sqlite3,os,time;c=sqlite3.connect('file:'+os.path.expanduser('~/options-trader/data/"
+            "feed_store.db')+'?mode=ro',uri=True,timeout=5);r=c.execute(\\\"select max(ts_epoch_ms) from candles where "
+            "interval='1m'\\\").fetchone()[0];print('BARS',r if r is not None else -1,round(time.time(),3))\"")
+# v1.4: the feed's dial lines of the last 6 min (read-only); reduced on control by feed_facts() - nothing else is used
+FEED_CMD = ("journalctl -u candle-feed --since -6min --no-pager -q -o cat | grep -E 'FEED\\.1[356] dxlink node "
+            "[0-9.]+ for|feed stream error on dxlink node|UPGRADE_REFUSED|CERT_MISMATCH|NODE_UNREACHABLE|connected on "
+            "dxlink node' | tail -40 | cut -c1-300")
+
+
+def bars_age(out):
+    """-> seconds between the box's clock and its newest 1m bar (BARS_CMD's line), or None when unreadable / none."""
+    m = re.search(r"BARS (-?\d+(?:\.\d+)?) (\d+(?:\.\d+)?)", out or "")
+    if not m or float(m.group(1)) < 0:
+        return None
+    return float(m.group(2)) - float(m.group(1)) / 1000.0
+
+
+def feed_facts(out):
+    """v1.4: the feed journal lines (FEED_CMD) reduced to plain facts: each node dialled, how often, and how it failed;
+    whether any connected. Only IPv4 addresses and fixed words leave this function."""
+    tried, how, conn = collections.OrderedDict(), {}, []
+    for ln in (out or "").splitlines():
+        m = re.search(r"dxlink node (\d{1,3}(?:\.\d{1,3}){3}) for .*\((.*)\)\s*$", ln)
+        if m:
+            tried[m.group(1)] = tried.get(m.group(1), 0) + 1
+            continue
+        m = re.search(r"(?:on dxlink node|dxlink node) (\d{1,3}(?:\.\d{1,3}){3})", ln)
+        ip = m.group(1) if m else None
+        if not ip:
+            continue
+        if "connected on dxlink node" in ln:
+            conn.append(ip)
+        elif "CERTIFICATE_VERIFY_FAILED" in ln or "CERT_MISMATCH" in ln:
+            how[ip] = "TLS certificate not the host's"
+        elif "HTTP 502" in ln or "upgrade HTTP" in ln or "UPGRADE_REFUSED" in ln:
+            c = re.search(r"HTTP (\d{3})", ln)
+            how[ip] = "upgrade HTTP %s" % (c.group(1) if c else "error")
+        elif "NODE_UNREACHABLE" in ln or "ConnectTimeout" in ln or "ConnectError" in ln:
+            how[ip] = "no answer"
+        elif "SESSION_LIMIT" in ln or "sessions has exceeded" in ln:
+            how[ip] = "session limit"
+        else:
+            how.setdefault(ip, "dropped")
+    if not tried and not how and not conn:
+        return "no dial lines in the feed journal (last 6 min)"
+    parts = ["%s x%d (%s)" % (ip, n, how.get(ip, "?")) for ip, n in tried.items()]
+    parts += ["%s (%s)" % (ip, w) for ip, w in how.items() if ip not in tried]
+    return "dials in the last 6 min: %s; %s" % ("; ".join(parts) or "-",
+                                                "connected on %s" % conn[-1] if conn else "no connection")
 
 
 class Triage:
     """One per router. on_event() is called under the router's lock and only queues; a worker thread acts."""
 
     def __init__(self, post_status=None, ip_of=None, ssh=None, state_dir=None, clock=time.time, sleep=time.sleep,
-                 open_n=None, log=None, start=True):
+                 open_n=None, log=None, start=True, reassign=None, spawn=None):
         self.state_dir = state_dir or STATE_DIR
         self.clock, self.sleep = clock, sleep
         self.log = log or (lambda m: None)
         self._post = post_status
         self._ip_of = ip_of
         self._ssh = ssh
+        self._ssh_injected = ssh is not None   # v1.4: a gate's ssh - the real fleet is never reassigned then
         self.open_n = open_n or (lambda box: 0)
         self.last_action = {}                  # box -> ts
         self.count = collections.Counter()    # (day, box) -> actions
@@ -271,9 +371,15 @@ class Triage:
         self.q = queue.Queue()
         self.lock = threading.Lock()
         self.worker = None
+        self.episodes = {}                     # v1.4: box -> {"since", "live", "crit", "open"} (open blind episode)
+        self.node_down = {}                    # v1.4: ip -> ts of the last reassign it caused
+        self._reassign_fn = reassign           # v1.4: (syms, avoid, why) -> {sym: {"from", "to", "ok"}}
+        self._spawn = spawn                    # v1.4: fn(callable) - None: a daemon thread
+        self.assign_lock = threading.Lock()
         if start:
             self.worker = threading.Thread(target=self._loop, name="alert-triage", daemon=True)
             self.worker.start()
+            threading.Thread(target=self._tick_loop, name="alert-triage-tick", daemon=True).start()
 
     # ── the inbox ────────────────────────────────────────────────────────────────────────────────────────────────
     def inbox_path(self, ts=None):
@@ -306,10 +412,12 @@ class Triage:
             feed = "digest"
         with self.lock:
             self.seen[(box, typ)] = now
-            if typ in ("BLIND", "BLIND_OPEN", "REFUSED"):
+            if typ in ("BLIND", "BLIND_OPEN", "BLIND_LIVE", "REFUSED"):
                 self.blind.add(box)
+                self._episode_open(box, typ, rec, now)
             elif typ in ("SIGHT", "BOT_UP"):
                 self.blind.discard(box)
+                self.episodes.pop(box, None)
         planned = self._plan(box, typ, rec, now) if action else None
         self.write({"ts": round(now, 3), "kind": "event", "box": box, "type": typ, "code": rec.get("code"),
                     "id": rec.get("id"), "via": rec.get("via"), "open": rec.get("open"), "feed": feed,
@@ -319,6 +427,138 @@ class Triage:
         if planned:
             self.q.put((box, typ, planned, now, rec))
         return typ, feed, planned
+
+    # ── v1.4: blind episodes, the LIVE escalation, node down ─────────────────────────────────────────────────────
+    def _episode_open(self, box, typ, rec, now):
+        """Under self.lock. The episode starts at the box's blind start (now - blind_for_s of its first page)."""
+        try:
+            bf = float(rec.get("blind_for_s") or 0.0)
+        except (TypeError, ValueError):
+            bf = 0.0
+        ep = self.episodes.get(box)
+        if ep is None or et(ep["since"]).date() != et(now).date():
+            ep = self.episodes[box] = {"since": now - max(bf, 0.0), "live": not paper_box(rec), "crit": False,
+                                       "open": rec.get("open")}
+        if typ in ("BLIND_LIVE", "BLIND_OPEN"):
+            ep["crit"] = True                  # the box said it (critical, direct): control does not say it again
+
+    def tick(self, now=None):
+        """v1.4 — raise each LIVE box's open blind episode critical once it is blind > BLIND_LIVE_CRIT_S +
+        BLIND_LIVE_SLACK_S in RTH (unless the box already sent its own critical page). -> boxes raised. Never raises."""
+        raised = []
+        try:
+            now = self.clock() if now is None else now
+            if not in_rth(now):
+                return raised
+            with self.lock:
+                for box, ep in list(self.episodes.items()):
+                    if et(ep["since"]).date() != et(now).date():
+                        self.episodes.pop(box, None)
+                        continue
+                    if ep["live"] and not ep["crit"] and now - ep["since"] > BLIND_LIVE_CRIT_S + BLIND_LIVE_SLACK_S:
+                        ep["crit"] = True
+                        raised.append((box, now - ep["since"], ep.get("open")))
+            for box, blind_for, n_open in raised:
+                self.write({"ts": round(now, 3), "kind": "escalation", "box": box, "type": "BLIND_LIVE",
+                            "cls": "critical", "feed": "now", "notify": True, "open": n_open,
+                            "text": "LIVE box blind %.0f s in RTH" % blind_for})
+                self._status("critical", "%s [LIVE] blind %.0f s in RTH%s - a live box that cannot see is critical; "
+                             "control is recovering its feed" % (box, blind_for, "" if n_open else ", no position"),
+                             [box], {"cause": "BARS_STALE"})
+        except Exception as e:                                         # noqa: BLE001
+            self.log("triage tick failed (%s)" % type(e).__name__)
+        return [b for b, _bf, _o in raised]
+
+    def _tick_loop(self):
+        while True:
+            self.sleep(TICK_S)
+            self.tick()
+
+    def on_node_down(self, ip, now=None, text=""):
+        """v1.4 — the probe says `ip` went DOWN. In RTH, with no kill file, every box on it is reassigned at once (own
+        thread), once per node per NODE_DOWN_GAP_S. -> "reassigning" | "outside RTH" | "off" | "recent". Never raises."""
+        try:
+            now = self.clock() if now is None else now
+            why = None
+            if os.path.exists(os.path.join(self.state_dir, KILL_FILE)):
+                why = "off"
+            elif not in_rth(now):
+                why = "outside RTH"
+            else:
+                with self.lock:
+                    if now - self.node_down.get(ip, -1e18) < NODE_DOWN_GAP_S:
+                        why = "recent"
+                    else:
+                        self.node_down[ip] = now
+            self.write({"ts": round(now, 3), "kind": "node_down", "node": ip, "notify": why is None,
+                        "result": "reassigning every box on it" if why is None else "not acted on (%s)" % why,
+                        "text": str(text)[:200]})
+            if why is not None:
+                return why
+
+            def _go():
+                res = self._reassign([], [ip], "dxLink node %s DOWN (control's probe)" % ip)
+                moved = {s: r for s, r in res.items() if r.get("to")}
+                self.write({"ts": round(self.clock(), 3), "kind": "action", "action": "REASSIGN", "node": ip,
+                            "result": "moved %s" % (", ".join("%s %s -> %s%s" % (s, r.get("from"), r.get("to"),
+                                                                                  "" if r.get("ok") else " (write failed)")
+                                                              for s, r in sorted(moved.items())) or "no box was on it"),
+                            "notify": bool(moved)})
+                if moved:
+                    self._status("working", "dxLink node %s is DOWN - moved %s to another node" % (
+                        ip, ", ".join("%s -> %s" % (s, r.get("to")) for s, r in sorted(moved.items()))),
+                        sorted(moved), {"cause": ""})
+            (self._spawn or self._spawn_thread)(_go)
+            return "reassigning"
+        except Exception as e:                                         # noqa: BLE001
+            self.log("node-down handling failed (%s)" % type(e).__name__)
+            return "failed"
+
+    @staticmethod
+    def _spawn_thread(fn):
+        threading.Thread(target=fn, name="alert-triage-reassign", daemon=True).start()
+
+    def _reassign(self, syms, avoid, why):
+        """-> {sym: {"from", "to", "ok"}}; serialised; never raises."""
+        try:
+            with self.assign_lock:
+                if self._reassign_fn is not None:
+                    return self._reassign_fn(syms, avoid, why) or {}
+                if self._ssh_injected:                 # an injected ssh (a gate) never reaches the real fleet
+                    self.log("reassign skipped: injected ssh and no reassign function")
+                    return {}
+                import sys as _sys
+                tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools")
+                if tools not in _sys.path:
+                    _sys.path.insert(0, tools)
+                import dxlink_assign
+                return dxlink_assign.reassign(syms=syms, avoid=avoid, why=why) or {}
+        except Exception as e:                                         # noqa: BLE001
+            self.log("reassign failed (%s)" % type(e).__name__)
+            return {}
+
+    def _verify(self, box, ip, t0):
+        """v1.4 — (fresh, age): the box's newest 1m bar read every VERIFY_POLL_S for at most VERIFY_S; a SIGHT from the
+        box after t0 counts as fresh."""
+        end = self.clock() + VERIFY_S
+        age = None
+        while True:
+            with self.lock:
+                if self.seen.get((box, "SIGHT"), 0) >= t0:
+                    return True, age
+            rc, out, _err = self._run(ip, BARS_CMD)
+            a = bars_age(out) if rc == 0 else None
+            if a is not None:
+                age = a
+                if a <= FRESH_BAR_S:
+                    return True, a
+            if self.clock() >= end:
+                return False, age
+            self.sleep(min(VERIFY_POLL_S, max(0.0, end - self.clock())))
+
+    @staticmethod
+    def _age_s(age):
+        return "unreadable" if age is None else "%.0f s" % age
 
     def _plan(self, box, typ, rec, now):
         """-> the action to try, or None (and why goes in the log)."""
@@ -404,11 +644,54 @@ class Triage:
                           or "rc=4" in (out or ""))
         if not ok:
             return self._fail(box, action, "rc %s %s" % (rc, (out or err or "").strip()[-80:]), rec)
+        if action == "RESTART_FEED":                                   # v1.4: proven by fresh bars, not is-active
+            return self._recover(box, ip, t0, rec)
         self.write({"ts": round(self.clock(), 3), "kind": "action", "box": box, "action": action, "result": "done",
                     "notify": False})
         if action == "PURGE":
             self._status("info", "%s: retention purge done after a disk alert" % box, [box], rec)
         return "done"
+
+    def _recover(self, box, ip, t0, rec):
+        """v1.4 — after a restart: verify; still blind -> reassign the node, restart again, verify; still blind ->
+        critical with the investigation. -> "done" | "recovered" | "still_blind" | "failed"."""
+        fresh, age = self._verify(box, ip, t0)
+        if fresh:
+            self.write({"ts": round(self.clock(), 3), "kind": "action", "box": box, "action": "RESTART_FEED",
+                        "result": "done - fresh 1m bar %s old" % self._age_s(age) if age is not None else
+                        "done - sight restored", "notify": False})
+            return "done"
+        self.write({"ts": round(self.clock(), 3), "kind": "action", "box": box, "action": "RESTART_FEED",
+                    "result": "restart did not restore sight - newest 1m bar %s old after %.0f s" % (
+                        self._age_s(age), VERIFY_S), "notify": True})
+        self._status("working", "%s still blind after the feed restart (newest 1m bar %s old) - moving it to another "
+                     "dxLink node" % (box, self._age_s(age)), [box], rec)
+        res = self._reassign([box], [], "%s still blind after a feed restart" % box).get(box) or {}
+        moved = "%s -> %s" % (res.get("from") or "?", res.get("to")) if res.get("to") else "no other node up"
+        self.write({"ts": round(self.clock(), 3), "kind": "action", "box": box, "action": "REASSIGN",
+                    "result": moved + ("" if res.get("ok") or not res.get("to") else " (write FAILED)"),
+                    "notify": True})
+        t1 = self.clock()
+        rc, out, err = self._run(ip, ACTION_CMD["RESTART_FEED"], timeout=SSH_BUDGET_S + 30)
+        if not (rc == 0 and "active" in (out or "")):
+            return self._fail(box, "RESTART_FEED", "second restart rc %s %s" % (rc, (out or err or "").strip()[-80:]),
+                              rec)
+        fresh, age2 = self._verify(box, ip, t1)
+        if fresh:
+            self.write({"ts": round(self.clock(), 3), "kind": "action", "box": box, "action": "RESTART_FEED",
+                        "result": "recovered after reassign %s + restart - fresh 1m bar %s old" % (
+                            moved, self._age_s(age2)), "notify": True})
+            self._status("recovered", "%s sees again after node %s and a second feed restart" % (box, moved), [box],
+                         rec)
+            return "recovered"
+        rc, out, _err = self._run(ip, FEED_CMD)
+        facts = feed_facts(out) if rc == 0 else "feed journal unreadable (rc %s)" % rc
+        self.write({"ts": round(self.clock(), 3), "kind": "action", "box": box, "action": "RESTART_FEED",
+                    "result": "FAILED - still blind after recovery (newest 1m bar %s old); %s" % (
+                        self._age_s(age2), facts), "notify": True})
+        self._status("critical", "%s STILL BLIND after recovery: feed restarted twice, node %s, newest 1m bar %s old. "
+                     "Investigation: %s. Needs a look" % (box, moved, self._age_s(age2), facts), [box], rec)
+        return "still_blind"
 
     def _fail(self, box, action, why, rec):
         self.write({"ts": round(self.clock(), 3), "kind": "action", "box": box, "action": action,
