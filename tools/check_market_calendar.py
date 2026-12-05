@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/check_market_calendar.py  v1.3
+day_trader_pro/tools/check_market_calendar.py  v1.4
+v1.4  2026-11-28  dtp r595 / CAL.1 - _obs() gives NO observance for a Saturday New Year's Day (NYSE Rule 7.2's year-end
+      exception; NYSE 2028: "no New Year's Day holiday is observed"); D1/D2 regenerate on it. NEW D6: where
+      pandas_market_calendars is installed, XNYS agrees with the list on every weekday of its coverage (else SKIP,
+      said, not a pass). D5 unchanged: OTV5 (r170) must land FIRST. Born red on r587 at D1 and D6.
 v1.3  2026-10-27  (ETT.1) - D3's "five years ahead" reads the year through ettime.today_et(), the one ET boundary; its bare
       date-dot-today was the naive clock call test_ettime T4 has flagged red since (found 2026-10-26). Same answer on any day
       but the UTC/ET overnight of 31 December.
@@ -96,21 +100,21 @@ def _easter(y):
     return d.date(y, mo, da)
 
 
-def _obs(x):
+def _obs(x, nyd=False):
     # NYSE's rule, not the federal one: Columbus Day and Veterans Day are
     # federal holidays and the exchange TRADES.
     if x.weekday() == 5:
-        return x - d.timedelta(1)
+        return None if nyd else x - d.timedelta(1)   # v1.4 CAL.1: a Saturday NYD is not observed
     if x.weekday() == 6:
         return x + d.timedelta(1)
     return x
 
 
 def rules_for(y):
-    return {_obs(d.date(y, 1, 1)), _nth(y, 1, 0, 3), _nth(y, 2, 0, 3),
+    return {x for x in {_obs(d.date(y, 1, 1), nyd=True), _nth(y, 1, 0, 3), _nth(y, 2, 0, 3),
             _easter(y) - d.timedelta(2), _last(y, 5, 0),
             _obs(d.date(y, 6, 19)), _obs(d.date(y, 7, 4)),
-            _nth(y, 9, 0, 1), _nth(y, 11, 3, 4), _obs(d.date(y, 12, 25))}
+            _nth(y, 9, 0, 1), _nth(y, 11, 3, 4), _obs(d.date(y, 12, 25))} if x is not None}
 
 
 def main() -> int:
@@ -165,6 +169,21 @@ def main() -> int:
               mine == theirs,
               f"dtp-only: {sorted(mine - theirs)[:3]} "
               f"OTV5-only: {sorted(theirs - mine)[:3]}")
+
+    # ── v1.4 (CAL.1) D6 — the library as an outside cross-check, every weekday of the coverage ──────────────
+    try:
+        import pandas_market_calendars as _pmc
+        _days = {x.date() for x in _pmc.get_calendar("XNYS").schedule(
+            start_date="%d-01-01" % lo, end_date="%d-12-31" % hi).index}
+    except Exception:  # noqa: BLE001 — optional
+        _days = None
+    if _days is None:
+        print("  SKIP  D6  pandas_market_calendars not installed — XNYS cross-check NOT RUN (a skip, not a pass)")
+    else:
+        _wk = [d.date(lo, 1, 1) + d.timedelta(i) for i in range((d.date(hi, 12, 31) - d.date(lo, 1, 1)).days + 1)]
+        _bad = [x.isoformat() for x in _wk if x.weekday() < 5 and mc.is_trading_day(x) != (x in _days)]
+        check("D6  pandas_market_calendars XNYS agrees with the list on every weekday %d-%d" % (lo, hi),
+              not _bad, f"disagree: {_bad[:6]}")
 
     print(f"  NOTE  AD_HOC_CLOSURES: {sorted(mc.AD_HOC_CLOSURES) or 'none'}")
     print()

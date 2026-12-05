@@ -1,4 +1,8 @@
-# day_trader_pro/market_calendar.py — v0.5.0
+# day_trader_pro/market_calendar.py — v0.5.1
+# v0.5.1 (2026-11-28) — dtp r595 / CAL.1 (OTV5 r170 is the fleet half). NYSE TRADES THE FRIDAY BEFORE A SATURDAY
+#   NEW YEAR'S DAY: 2027-12-31, 2032-12-31, 2038-12-31, 2049-12-31 leave HOLIDAYS_US. NYSE Rule 7.2's year-end
+#   exception; NYSE 2028: "no New Year's Day holiday is observed". This list is the 09:15 wake gate
+#   (orchestrator.is_trading_day), so before this the fleet would not have been woken on those Fridays.
 # v0.5.0 (2026-09-07) — dtp r319 / DEP.12. EARLY_CLOSES + is_half_day(), for the
 #   morning brief banner ONLY. 🔑 INFORMATIONAL — gates nothing, and a half day
 #   is still a trading day. Nothing in the fleet shortens its session; DEP.12
@@ -51,8 +55,8 @@ import ettime                                            # noqa: E402
 # fixed-date or nth-weekday; Good Friday is Easter minus two, which has an exact
 # closed form. The rules never run here — only in the checker.
 #
-# ⚠️ NOTE 2027-12-31: New Year's Day 2028 falls on a Saturday, so the observed
-# close lands in the PREVIOUS year — exactly where a year-organised list drops it.
+# ⚠️ NOTE (v0.5.1 CAL.1) A SATURDAY NEW YEAR'S DAY IS NOT OBSERVED: its Friday is 12-31, a year-end, and NYSE
+# Rule 7.2 keeps the exchange open (NYSE 2028: "no New Year's Day holiday is observed"). Other Saturday holidays move.
 HOLIDAYS_US = {
     # 2026
     date(2026, 1, 1),         # New Year's Day
@@ -77,7 +81,6 @@ HOLIDAYS_US = {
     date(2027, 11, 25),       # Thanksgiving
     date(2027, 12, 24),       # Christmas (observed)
     # 2028
-    date(2027, 12, 31),       # New Year's Day (observed)
     date(2028, 1, 17),        # MLK Jr. Day
     date(2028, 2, 21),        # Presidents' Day
     date(2028, 4, 14),        # Good Friday
@@ -132,7 +135,6 @@ HOLIDAYS_US = {
     date(2032, 11, 25),       # Thanksgiving
     date(2032, 12, 24),       # Christmas (observed)
     # 2033
-    date(2032, 12, 31),       # New Year's Day (observed)
     date(2033, 1, 17),        # MLK Jr. Day
     date(2033, 2, 21),        # Presidents' Day
     date(2033, 4, 15),        # Good Friday
@@ -198,7 +200,6 @@ HOLIDAYS_US = {
     date(2038, 11, 25),       # Thanksgiving
     date(2038, 12, 24),       # Christmas (observed)
     # 2039
-    date(2038, 12, 31),       # New Year's Day (observed)
     date(2039, 1, 17),        # MLK Jr. Day
     date(2039, 2, 21),        # Presidents' Day
     date(2039, 4, 8),         # Good Friday
@@ -319,7 +320,6 @@ HOLIDAYS_US = {
     date(2049, 11, 25),       # Thanksgiving
     date(2049, 12, 24),       # Christmas (observed)
     # 2050
-    date(2049, 12, 31),       # New Year's Day (observed)
     date(2050, 1, 17),        # MLK Jr. Day
     date(2050, 2, 21),        # Presidents' Day
     date(2050, 4, 8),         # Good Friday
