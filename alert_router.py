@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# day_trader_pro/alert_router.py — v0.5.3
+# day_trader_pro/alert_router.py — v0.5.4
+# v0.5.4 (2026-12-05) — dtp r603 / FOLLOW.1 — THE ROUTER FOLLOWS A BOX FROM ITS START (REC-20261125-7). pager v0.3.0
+#   rescans at once and every 2 s for 180 s after a START row in the power ledger, follows pending boxes, and retries a
+#   booting box's stream every 1 s, so the first ack line reaches the box before its bot pages UP and the 09:15 boot
+#   pages go via control (12-04: followed at 09:19:25, nine UP pages direct). health.json carries "first_acked"
+#   {box: epoch of the first ack line down its current stream} beside "acked", for the morning ack-before-UP read.
+#   run() still hands the pager discover_fn=None in service, which turns the power-ledger watch on. Nothing else moves.
 # v0.5.3 (2026-12-04) — dtp r598 / BLIND.2 — THE PROBE'S "NODE DOWN" REACHES THE TRIAGE, AND A BLIND LIVE BOX IS NOT A
 #   TRADE INVESTIGATION (INCIDENT BLIND_20261203; REC-20261203-11). ingest_status(): a status line naming "DXLINK NODE
 #   <ip> DOWN" (tools/dxlink_probe.update's words) is handed to Triage.on_node_down(ip) (alert_triage v1.4: in RTH every
@@ -155,7 +161,7 @@ import alert_triage
 import config
 import ettime
 
-__version__ = "0.5.3"
+__version__ = "0.5.4"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 
@@ -1283,7 +1289,7 @@ class Router:
             n += 1
         return n
 
-    def write_health(self, followed=(), acked=None):
+    def write_health(self, followed=(), acked=None, first_acked=None):
         try:
             h = {"ts": round(self.clock(), 3), "healthy": self.healthy(), "queue": self.pending(),
                  "episodes": [{"cause": e.cause, "blind": list(e.blind), "recovered": list(e.recovered)}
@@ -1293,6 +1299,8 @@ class Router:
                  "investigations": sum(1 for i in list(self.inv.values()) if not i["done"])}
             if acked is not None:                               # v0.5.1: the outside heartbeat's per-box gate
                 h["acked"] = {str(b): round(float(v), 3) for b, v in dict(acked).items()}
+            if first_acked is not None:                         # v0.5.4: the boot check's ack-before-UP read
+                h["first_acked"] = {str(b): round(float(v), 3) for b, v in dict(first_acked).items()}
             tmp = os.path.join(self.state_dir, "health.json.tmp")
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(h, fh)
@@ -1436,7 +1444,7 @@ def run(dry_run=False, state_dir=None, discover_fn=None, stop=None):
         r.poll_outbox()
         r.tick()
         if time.time() - last_health >= 5.0:
-            r.write_health(followed=list(pg.streams), acked=dict(pg.ack_ok))
+            r.write_health(followed=list(pg.streams), acked=dict(pg.ack_ok), first_acked=dict(pg.ack_first))
             last_health = time.time()
         stop.wait(0.25)
     pg.stop.set()

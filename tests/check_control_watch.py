@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_control_watch.py  v1.1
+day_trader_pro/tests/check_control_watch.py  v1.2
+v1.2  2026-12-05  dtp r603 / FOLLOW.1 — W10 reads pager v0.2.1 OR LATER (r603 is v0.3.0; ack_ok unchanged).
 v1.1  2026-12-03  dtp r597 / ROUTE.4 — W10 reads alert_router v0.5.1 OR LATER (r597 is v0.5.2; "acked" unchanged).
 v1.0  2026-12-03  dtp r596 / WATCH.1 — tools/control_watch.py (live-check, router-watch, stall, heartbeat), its units
       and installer, and the per-box ack stamps (pager v0.2.1 / alert_router v0.5.1) the heartbeat reads.
@@ -484,7 +485,7 @@ h10 = json.load(open(os.path.join(sd, "health.json")))
 r.write_health(followed=["QQQ"])
 h10b = json.load(open(os.path.join(sd, "health.json")))
 check("W10", list(pg.ack_ok) == ["QQQ"] and abs(h10["acked"]["QQQ"] - time.time()) < 5 and "CVX" not in h10["acked"]
-      and "acked" not in h10b and pager.__version__ == "0.2.1"
+      and "acked" not in h10b and tuple(int(x) for x in pager.__version__.split(".")) >= (0, 2, 1)
       and tuple(int(x) for x in alert_router.__version__.split(".")) >= (0, 5, 1),
       "ack_ok on good writes only; health.json acked %s" % h10.get("acked"))
 

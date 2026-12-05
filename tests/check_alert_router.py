@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_alert_router.py  v1.4
+day_trader_pro/tests/check_alert_router.py  v1.5
+v1.5  2026-12-05  dtp r603 / FOLLOW.1 — the router follows a box from its start (pager v0.3.0, alert_router v0.5.4).
+  A30 health.json carries "first_acked" {box: epoch} (pager.ack_first, the boot check's ack-before-UP read) beside
+      "acked", absent when not given; run() writes it from the pager, and hands the pager the REAL discovery with no
+      stand-in so its power-ledger watch is on (a test's discover_fn turns it off)
+  BORN RED on the r598 chain tree fda613b: A30
 v1.4  2026-12-03  dtp r597 / ROUTE.4 — a resolved retry is silent (folded into its close line), the LIVE.6 stop
       escalation page folds too, and an escalated trade's close is ONE all-clear (alert_router v0.5.2). A15 / A17 now
       want the close line with " · close took 2 tries" and no message of its own; A16's late close is the all-clear.
@@ -467,12 +472,13 @@ def main():
     # ── v1.3 (ROUTE.3): classes, holds, bundles, order, investigations ──────────────────────────────────────────
     route3(ar)
     route4(ar)
+    follow1(ar)
 
     print("")
     if FAILS:
         print("FAILED: {}".format(", ".join(FAILS)))
         return 1
-    print("ALL PASS (29)")
+    print("ALL PASS (30)")
     return 0
 
 
@@ -1034,6 +1040,27 @@ def wait_for(fn, timeout=12.0):
             pass
         time.sleep(0.1)
     return fn()
+
+
+def follow1(ar):
+    """v1.5 (dtp r603 FOLLOW.1): A30."""
+    import inspect
+    sd = os.path.join(TMP, "state30")
+    os.makedirs(sd, exist_ok=True)
+    r = ar.Router(lambda t: ("ok", None, "x"), state_dir=sd, spool=False)
+    try:
+        r.write_health(followed=["QQQ", "SPX"], acked={"QQQ": 1796393720.5, "SPX": 1796393721.0},
+                       first_acked={"QQQ": 1796393718.25})
+        h = json.load(open(os.path.join(sd, "health.json")))
+        r.write_health(followed=["QQQ"], acked={"QQQ": 1.0})
+        hb = json.load(open(os.path.join(sd, "health.json")))
+    except Exception as e:                                          # noqa: BLE001
+        h, hb = {"err": repr(e)}, {}
+    src = inspect.getsource(ar.run)
+    ok30 = (h.get("first_acked") == {"QQQ": 1796393718.25} and h.get("acked", {}).get("SPX") == 1796393721.0
+            and "first_acked" not in hb and "first_acked=dict(pg.ack_first)" in src
+            and '"discover_fn": discover_fn' in src and "power_log" not in src)
+    check("A30", ok30, "health=%r later=%r" % (h, hb))
 
 
 if __name__ == "__main__":

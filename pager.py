@@ -1,5 +1,24 @@
 #!/usr/bin/env python3
-# day_trader_pro/pager.py — v0.2.1
+# day_trader_pro/pager.py — v0.3.0
+# v0.3.0 (2026-12-05) — dtp r603 / FOLLOW.1 — THE ROUTER FOLLOWS A BOX FROM ITS START, SO THE BOOT PAGE GOES VIA CONTROL
+#   (REC-20261125-7, operator "Concur on the recommendations. Yes."). Every morning since 11-08 the 09:15 boot pages
+#   went direct: control's wake starts the boxes at 09:15:0x, each bot pages UP 17-35 s later and routes it via=direct
+#   because its control_ack file is yesterday's, and the pager found the boxes only at its next 300 s rescan
+#   (12-04: followed 09:19:25, nine UP pages direct at 09:15:24-40; 11-25: 09:20:10, 42 UP + 28 DN direct).
+#     - follow() polls the power ledger (ec2ops.POWER_LOG, which ec2ops.start() writes BEFORE it asks EC2 - so every
+#       start path: the wake, wake_and_bake, fleet.py, the menu) every POWER_POLL_S 1 s; a new START row rescans at
+#       once and every FAST_RESCAN_S 2 s for FAST_WINDOW_S 180 s, then RESCAN_S 300 s again. A STOP row and the rows
+#       already in the ledger at start do not. An unreadable ledger is the old 300 s rescan.
+#     - discover() follows a PENDING box with an address as well as a running one (EC2 keeps the private IP across a
+#       stop), so the stream is trying while the box boots.
+#     - a stream that has never come up (fresh) retries every FRESH_RETRY_S 1 s with ConnectTimeout
+#       FRESH_CONNECT_TIMEOUT_S 3 for FRESH_WINDOW_S 300 s, not on the 2-60 s ladder with the 12 s timeout; a
+#       stream that was up once drops back onto the ladder as before. The first ack line then lands as sshd opens - before the bot
+#       pages UP - and the box routes its boot page via control.
+#     - self.ack_first {box: epoch}: the first ack line written down a box's stream (the router puts it in health.json
+#       as "first_acked" and logs "first ack"), so the morning check reads ack-before-UP per box. Cleared when a box
+#       leaves discovery.
+#   Unchanged: the remote command, the ack line, HB_S, what is taken and when; discovery is still by tag.
 # v0.2.1 (2026-12-03) — dtp r596 / WATCH.1 — THE ROUTER REMEMBERS WHEN EACH BOX LAST TOOK ITS ACK LINE. write_ack()
 #   records the epoch of every successful write down a box's stream (self.ack_ok {box: epoch}); the router copies it
 #   into health.json as "acked", which tools/control_watch.py's outside heartbeat reads (no box call). Nothing else
@@ -58,7 +77,7 @@ import config
 import ettime
 import ssh_util
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 # The fixed code table — OTV5 notifications/pager.py PAGE_CODES; anything else is dropped here.
 PAGE_CODES = frozenset({"UP", "DN", "ENT", "EXT", "SUM", "HCF", "BLD", "SEE", "RCU", "EXR", "SLC", "ADP", "ORF",
@@ -67,6 +86,12 @@ REMOTE_LOG = "$HOME/options-trader/bot.log"
 BACKOFF_MIN_S = 2.0
 BACKOFF_MAX_S = 60.0
 RESCAN_S = 300.0
+POWER_POLL_S = 1.0         # v0.3.0: the power ledger is checked this often for a new START row
+FAST_RESCAN_S = 2.0        # v0.3.0: after a START row, discovery runs this often ...
+FAST_WINDOW_S = 180.0      # ... for this long
+FRESH_RETRY_S = 1.0        # v0.3.0: a stream that has never come up retries this often ...
+FRESH_WINDOW_S = 300.0     # ... for this long after its box was first followed, then the ladder
+FRESH_CONNECT_TIMEOUT_S = 3     # ... with this ssh ConnectTimeout (a booting box drops SYNs; 12 s would waste the boot)
 CATCHUP_DELAY_S = 1        # the tail is given this long to open bot.log before the catch-up grep runs
 REMOTE_ACK = "$HOME/.optbot/control_ack"      # OTV5 alert_route.ack_path(): beside capture.choice
 HB_S = 10.0                # the box calls control down after 45 s without one (alert_route.CONTROL_STALE_S)
@@ -161,11 +186,46 @@ def stream_argv(box, ip, command):
     return ssh_util.ssh_argv(ip, command, extra_opts=STREAM_OPTS)
 
 
+FOLLOW_STATES = ("pending", "running")        # v0.3.0: pending too - the stream tries while the box boots
+
+
 def discover():
-    """{SYM: private_ip} for every RUNNING box carrying the fleet tag."""
+    """{SYM: private_ip} for every PENDING or RUNNING box carrying the fleet tag."""
     import ec2ops
     return {name: rec.get("private_ip", "") for name, rec in ec2ops.describe_by_tag().items()
-            if rec.get("state") == "running" and rec.get("private_ip")}
+            if rec.get("state") in FOLLOW_STATES and rec.get("private_ip")}
+
+
+def fresh_argv(argv):
+    """v0.3.0: the stream argv with ConnectTimeout=FRESH_CONNECT_TIMEOUT_S (ssh takes the FIRST value of an option, so
+    the existing one is replaced, never appended). An argv without one is returned as is."""
+    out = []
+    for a in argv:
+        if isinstance(a, str) and a.startswith("ConnectTimeout="):
+            a = "ConnectTimeout=%d" % int(FRESH_CONNECT_TIMEOUT_S)
+        out.append(a)
+    return out
+
+
+def power_starts(path, pos):
+    """v0.3.0: (new_pos, started) - whether the power ledger grew a START row since byte `pos`. A shrunk ledger
+    (rotated) is read from its head; an unreadable one is (pos, False)."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return pos, False
+    if size < pos:
+        pos = 0
+    if size == pos:
+        return pos, False
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(pos, size - 65536))
+            chunk = fh.read(size - max(pos, size - 65536)).decode("utf-8", "replace")
+    except OSError:
+        return pos, False
+    started = any(re.search(r" ET\s+START\b", ln) for ln in chunk.splitlines())
+    return size, started
 
 
 def _utc_now_stamp():
@@ -186,6 +246,7 @@ class Pager:
         self.alert_seen = set()   # (box, id)
         self.acks = {}            # box -> {src: [n, ...]} (insertion order = recency)
         self.ack_ok = {}          # v0.2.1: box -> epoch of the last ack line written down its stream
+        self.ack_first = {}       # v0.3.0: box -> epoch of the first ack line written down its stream
         self.stdin_locks = {}
         self.lock = threading.Lock()
         self.seen = set()
@@ -303,7 +364,11 @@ class Pager:
             with lk:
                 child.stdin.write(self.ack_line(box) + "\n")
                 child.stdin.flush()
-            self.ack_ok[box] = time.time()
+            now = time.time()
+            self.ack_ok[box] = now
+            if box not in self.ack_first and box in self.streams:       # v0.3.0: the first, for the boot check
+                self.ack_first[box] = now
+                _note("%s: first ack at %s ET" % (box, datetime.fromtimestamp(now, ettime.ET).strftime("%H:%M:%S")))
             return True
         except Exception:                                       # noqa: BLE001
             return False
@@ -359,13 +424,24 @@ class Pager:
     def follow_box(self, box, ip, own_stop):
         backoff = BACKOFF_MIN_S
         n = 0
+        born, ever_up = time.time(), False                  # v0.3.0: fresh = never up, inside FRESH_WINDOW_S
         while not (self.stop.is_set() or own_stop.is_set()):
             n += 1
-            up = self._run_child(box, stream_argv(box, ip, remote_command(True, ack=self.ack)), own_stop)
+            fresh = not ever_up and time.time() - born < FRESH_WINDOW_S
+            argv = stream_argv(box, ip, remote_command(True, ack=self.ack))
+            up = self._run_child(box, fresh_argv(argv) if fresh else argv, own_stop)
             if self.stop.is_set() or own_stop.is_set():
                 break
             if up:
+                ever_up = True
                 backoff = BACKOFF_MIN_S          # it was a working stream that dropped: start the ladder again
+            if fresh and not up:
+                if n == 1 or n % 30 == 0:
+                    _note("%s: not reachable yet (connection %d); retrying every %.1fs while it boots"
+                          % (box, n, FRESH_RETRY_S))
+                if own_stop.wait(FRESH_RETRY_S) or self.stop.is_set():
+                    break
+                continue
             _note("%s: stream dropped (connection %d); reconnecting in %.1fs" % (box, n, backoff))
             if own_stop.wait(backoff) or self.stop.is_set():
                 break
@@ -383,6 +459,7 @@ class Pager:
                     _kill(p)
                 th.join(timeout=5)
                 del self.streams[box]
+                self.ack_first.pop(box, None)                   # v0.3.0: a new stream gets a new first ack
                 if box not in boxes:
                     _note("%s: no longer running — stream closed" % box)
         for box, ip in sorted(boxes.items()):
@@ -402,15 +479,43 @@ class Pager:
         for _box, (th, _ip, _ev) in list(self.streams.items()):
             th.join(timeout=5)
 
-    def follow(self, discover_fn=None, rescan_s=None):
+    def follow(self, discover_fn=None, rescan_s=None, power_log=None):
+        """Rescan every rescan_s; v0.3.0: and at once, then every FAST_RESCAN_S for FAST_WINDOW_S, after a START row
+        in the power ledger. power_log defaults to ec2ops.POWER_LOG with the real discovery, none with a stand-in."""
+        if power_log is None and discover_fn is None:
+            try:
+                import ec2ops
+                power_log = ec2ops.POWER_LOG
+            except Exception:                                   # noqa: BLE001
+                power_log = None
         discover_fn = discover_fn or discover
         rescan_s = RESCAN_S if rescan_s is None else rescan_s
-        while not self.stop.is_set():
+        pos = 0
+        if power_log:
             try:
-                self.sync(discover_fn())
-            except Exception as exc:                            # noqa: BLE001
-                _note("EC2 scan failed (%s: %s); keeping the current streams" % (type(exc).__name__, exc))
-            self.stop.wait(rescan_s)
+                pos = os.path.getsize(power_log)                # rows already there are not a start
+            except OSError:
+                pos = 0
+        next_scan, fast_until = 0.0, 0.0
+        while not self.stop.is_set():
+            now = time.time()
+            if power_log:
+                pos, started = power_starts(power_log, pos)
+                if started:
+                    fast_until, next_scan = now + FAST_WINDOW_S, now
+                    _note("power ledger: a box START - following fast (every %.0fs for %.0fs)"
+                          % (FAST_RESCAN_S, FAST_WINDOW_S))
+            if now >= next_scan:
+                try:
+                    self.sync(discover_fn())
+                except Exception as exc:                        # noqa: BLE001
+                    _note("EC2 scan failed (%s: %s); keeping the current streams" % (type(exc).__name__, exc))
+                now = time.time()
+                next_scan = now + (FAST_RESCAN_S if now < fast_until else rescan_s)
+            wait = max(0.0, next_scan - time.time())
+            if power_log:
+                wait = min(wait, POWER_POLL_S)
+            self.stop.wait(wait)
         self.shutdown()
 
     def once(self, boxes, day=None):

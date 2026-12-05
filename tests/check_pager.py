@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_pager.py  v1.0
+day_trader_pro/tests/check_pager.py  v1.1
+v1.1  2026-12-05  dtp r603 FOLLOW.1 — THE ROUTER FOLLOWS A BOX FROM ITS START, SO ITS BOOT PAGE GOES VIA CONTROL
+                  (pager.py v0.3.0; REC-20261125-7). G11 now pins FRESH_WINDOW_S 0 (the ladder is for a stream that was
+                  up once, or a box past its fresh window). NEW G15-G20:
+  G15 discover() follows a PENDING box with an address as well as a running one; stopped / stopping / no address are not
+  G16 a stream that has never come up retries every FRESH_RETRY_S (flat) inside FRESH_WINDOW_S, not on the ladder
+  G17 ...with ConnectTimeout=FRESH_CONNECT_TIMEOUT_S; once the stream was up, the configured ConnectTimeout again
+  G18 a new START row in the power ledger rescans at once and every FAST_RESCAN_S for FAST_WINDOW_S, then the slow
+      rescan again; a STOP row, and START rows already in the ledger at start, do not
+  G19 end to end: a box started (ledger START) while the slow rescan sleeps is streamed and its control_ack file
+      written within 2 s - before a boot page (12-04: UP 17-35 s after the start)
+  G20 ack_first: the epoch of the first ack line down a box's stream, kept while heartbeats move ack_ok; a box that
+      leaves discovery and comes back gets a new one
 v1.0  2026-10-26  PAGE.1 — CONTROL FOLLOWS THE BOTS' `[page]` LINES (pager.py v0.1.0).
 
 No network. The "box" is a local bash running pager.py's OWN remote command against a temp
@@ -23,6 +35,7 @@ the ssh hop is replaced (pager.stream_argv). EC2 is replaced by a dict (discover
   G14 Pager.shutdown() ends the follow loop and leaves no stand-in, tail or grep running
 
 BORN RED on dtp 2d8adf9: G1 (pager.py absent; every later check fails with it)
+v1.1 BORN RED on the r598 chain tree fda613b (pager.py v0.2.1): G15, G16, G17, G18, G19, G20 (G11 stays green there)
 """
 import io
 import os
@@ -100,7 +113,8 @@ def main():
         import pager
     except Exception as e:                                          # noqa: BLE001
         check("G1", False, "import pager raised %s: %s" % (type(e).__name__, e))
-        for g in ("G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12", "G13", "G14"):
+        for g in ("G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12", "G13", "G14", "G15", "G16",
+                  "G17", "G18", "G19", "G20"):
             check(g, False, "no pager.py")
         return 1
     check("G1", set(pager.PAGE_CODES) == CODES, "PAGE_CODES=%r" % sorted(pager.PAGE_CODES))
@@ -228,6 +242,7 @@ def main():
         return ["false"]
     pager.stream_argv = failing
     pager.BACKOFF_MIN_S, pager.BACKOFF_MAX_S = 0.1, 0.4
+    pager.FRESH_WINDOW_S = 0.0                                      # v1.1: the ladder, not the fresh retry
     pg = pager.Pager(out=Out())
     ev = threading.Event()
     th = threading.Thread(target=pg.follow_box, args=("QQQ", "x", ev), daemon=True)
@@ -273,12 +288,167 @@ def main():
     left = strays()
     check("G13", rc == 0 and not left and "following" in err, "rc=%r strays=%r err=%r" % (rc, left, err[-200:]))
 
+    follow_checks()
+
     print("")
     if FAILS:
         print("FAILED: {}".format(", ".join(FAILS)))
         return 1
-    print("ALL PASS (14)")
+    print("ALL PASS (20)")
     return 0
+
+
+def follow_checks():
+    """v1.1 (dtp r603 FOLLOW.1): G15-G20 on a freshly loaded pager."""
+    import importlib
+    import types
+    import pager as _p
+    pg_mod = importlib.reload(_p)
+
+    # G15 — discover() follows pending as well as running
+    fake = types.ModuleType("ec2ops")
+    fake.describe_by_tag = lambda: {
+        "QQQ": {"state": "running", "private_ip": "10.0.0.1"}, "SPX": {"state": "pending", "private_ip": "10.0.0.2"},
+        "CVX": {"state": "stopped", "private_ip": "10.0.0.3"}, "UNH": {"state": "stopping", "private_ip": "10.0.0.4"},
+        "TSLA": {"state": "pending", "private_ip": ""}}
+    fake.POWER_LOG = os.path.join(TMP, "unused_power.log")
+    saved = sys.modules.get("ec2ops")
+    sys.modules["ec2ops"] = fake
+    try:
+        got = pg_mod.discover()
+    except Exception as e:                                          # noqa: BLE001
+        got = "raised %s" % e
+    finally:
+        if saved is not None:
+            sys.modules["ec2ops"] = saved
+        else:
+            sys.modules.pop("ec2ops", None)
+    check("G15", got == {"QQQ": "10.0.0.1", "SPX": "10.0.0.2"}, "got %r" % (got,))
+
+    # G16 — a never-up stream retries flat inside its fresh window
+    times = []
+
+    def failing(_b, _i, _c):
+        times.append(time.time())
+        return ["false"]
+    pg_mod.stream_argv = failing
+    pg_mod.BACKOFF_MIN_S, pg_mod.BACKOFF_MAX_S = 0.4, 3.0
+    pg_mod.FRESH_RETRY_S, pg_mod.FRESH_WINDOW_S = 0.1, 30.0
+    pg = pg_mod.Pager(out=Out())
+    ev = threading.Event()
+    th = threading.Thread(target=pg.follow_box, args=("QQQ", "x", ev), daemon=True)
+    th.start()
+    wait_for(lambda: len(times) >= 7, 6)
+    ev.set()
+    th.join(timeout=5)
+    gaps = [round(b - a, 2) for a, b in zip(times, times[1:])][:6]
+    check("G16", len(gaps) == 6 and all(g < 0.3 for g in gaps), "gaps=%r" % gaps)
+
+    # G17 — fresh ConnectTimeout, then the configured one once up
+    seen, ups = [], [False, True, False]
+    pg = pg_mod.Pager(out=Out())
+    ev = threading.Event()
+    pg_mod.stream_argv = lambda _b, _i, c: ["ssh", "-o", "ConnectTimeout=12", "-o", "BatchMode=yes", "u@h", c]
+
+    def fake_run(_box, argv, _own):
+        seen.append(list(argv))
+        if len(seen) >= 3:
+            ev.set()
+        return ups[len(seen) - 1] if len(seen) <= 3 else False
+    pg._run_child = fake_run
+    pg_mod.FRESH_RETRY_S = 0.05
+    pg_mod.BACKOFF_MIN_S = 0.05
+    th = threading.Thread(target=pg.follow_box, args=("QQQ", "x", ev), daemon=True)
+    th.start()
+    th.join(timeout=5)
+    fct = "ConnectTimeout=%d" % int(getattr(pg_mod, "FRESH_CONNECT_TIMEOUT_S", -1))
+    ok17 = (len(seen) >= 3 and fct in seen[0] and "ConnectTimeout=12" not in seen[0] and fct in seen[1]
+            and "ConnectTimeout=12" in seen[2] and fct not in seen[2] and seen[2][-1] == seen[0][-1])
+    check("G17", ok17, "argvs=%r" % [a[:5] for a in seen])
+
+    # G18 — the power ledger's START row: rescan now, fast for the window, then slow
+    plog = os.path.join(TMP, "fleet_power.log")
+    append(plog, "2026-12-04 09:15:04 ET  START  i-old  caller=orchestrator.py:279:main  pid=1  argv=old")
+    scans = []
+    pg_mod.FAST_RESCAN_S, pg_mod.FAST_WINDOW_S, pg_mod.POWER_POLL_S = 0.3, 2.0, 0.1
+    pg = pg_mod.Pager(out=Out())
+    th = threading.Thread(target=pg.follow, kwargs={"discover_fn": lambda: scans.append(time.time()) or {},
+                                                    "rescan_s": 300.0, "power_log": plog}, daemon=True)
+    try:
+        th.start()
+        time.sleep(1.0)
+        n_idle = len(scans)                                         # 1: the start scan only (old START ignored)
+        append(plog, "2026-12-05 08:30:00 ET  STOP   i-1  caller=x  pid=2  argv=x")
+        time.sleep(0.8)
+        n_stop = len(scans)                                         # still 1: a STOP is not a start
+        t_start = time.time()
+        append(plog, "2026-12-05 09:15:04 ET  START  i-1,i-2  caller=orchestrator.py:279:main  pid=3  argv=o")
+        wait_for(lambda: len(scans) > n_stop, 2)
+        first = (scans[n_stop] - t_start) if len(scans) > n_stop else None
+        time.sleep(2.6)
+        n_fast = len(scans)
+        time.sleep(1.2)
+        n_after = len(scans)
+    finally:
+        pg.stop.set()
+        th.join(timeout=5)
+    ok18 = (n_idle == 1 and n_stop == 1 and first is not None and first < 0.5 and n_fast - n_stop >= 5
+            and n_after == n_fast)
+    check("G18", ok18, "idle=%d stop=%d first=%r fast=%d after=%d" % (n_idle, n_stop, first, n_fast, n_after))
+
+    # G19 — end to end: started box streamed and acked within 2 s of its START row
+    pg_mod = importlib.reload(_p)
+    pg_mod.stream_argv = local_argv
+    ack_file = os.path.join(TMP, ".optbot", "control_ack")
+    if os.path.exists(ack_file):
+        os.unlink(ack_file)
+    plog2 = os.path.join(TMP, "fleet_power2.log")
+    append(plog2, "2026-12-04 16:05:00 ET  STOP   i-1  caller=eod  pid=1  argv=eod")
+    fleet = {}
+    pg = pg_mod.Pager(out=Out(), ack=True)
+    th = threading.Thread(target=pg.follow, kwargs={"discover_fn": lambda: dict(fleet), "rescan_s": 300.0,
+                                                    "power_log": plog2}, daemon=True)
+    try:
+        th.start()
+        time.sleep(1.0)
+        t0 = time.time()
+        fleet["QQQ"] = "127.0.0.1"                                  # pending at EC2 the moment the start was asked
+        append(plog2, "2026-12-05 09:15:04 ET  START  i-1  caller=orchestrator.py:279:main  pid=3  argv=o")
+        wait_for(lambda: os.path.exists(ack_file), 4)
+        dt19 = (time.time() - t0) if os.path.exists(ack_file) else None
+        first_ack = dict(getattr(pg, "ack_first", {}))
+        time.sleep(1.2)
+    finally:
+        pg.shutdown()
+        th.join(timeout=10)
+    ok19 = dt19 is not None and dt19 < 2.0 and "QQQ" in first_ack and first_ack["QQQ"] - t0 < 2.0
+    check("G19", ok19, "ack after %r s; ack_first=%r" % (dt19, first_ack))
+
+    # G20 — ack_first stays while heartbeats move ack_ok; a returning box gets a new one
+    pg_mod.HB_S = 0.3
+    fleet2 = {"QQQ": "127.0.0.1"}
+    pg = pg_mod.Pager(out=Out(), ack=True)
+    th = threading.Thread(target=pg.follow, kwargs={"discover_fn": lambda: dict(fleet2), "rescan_s": 0.5},
+                          daemon=True)
+    try:
+        th.start()
+        wait_for(lambda: "QQQ" in getattr(pg, "ack_first", {}), 4)
+        f1 = getattr(pg, "ack_first", {}).get("QQQ")
+        time.sleep(1.2)
+        last1 = pg.ack_ok.get("QQQ")
+        f1b = getattr(pg, "ack_first", {}).get("QQQ")
+        fleet2.clear()
+        wait_for(lambda: "QQQ" not in pg.streams, 4)
+        gone = "QQQ" not in getattr(pg, "ack_first", {"QQQ": 1})
+        fleet2["QQQ"] = "127.0.0.1"
+        wait_for(lambda: getattr(pg, "ack_first", {}).get("QQQ", 0) > (last1 or 0), 4)
+        f2 = getattr(pg, "ack_first", {}).get("QQQ")
+    finally:
+        pg.shutdown()
+        th.join(timeout=10)
+    ok20 = (f1 is not None and f1b == f1 and last1 is not None and last1 > f1 and gone and f2 is not None
+            and f2 > last1)
+    check("G20", ok20, "first=%r first_later=%r last=%r gone=%r second=%r" % (f1, f1b, last1, gone, f2))
 
 
 if __name__ == "__main__":
