@@ -1,0 +1,16 @@
+[Unit]
+Description=day_trader_pro nightly forward scoring part 1: the 8 sealed scorers (PARK X1, PARK S2, Runaway wide trails, f_D5_F1_CUR, SPX S2, SPX S3C1, hold-or-fold, entry-skip) (dtp r596 / WATCH.1; installed by tools/install_control_watch.sh)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/reviews
+EnvironmentFile=/home/ubuntu/day_trader_pro/.env
+# ~/bin/heavy starts a user scope (systemd-run --user): the user manager of ubuntu (linger on) is reached through these.
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+# Half days and holidays: skipped by the script. One retry for missing inputs (part 1 at 19:30 ET, part 2 +45 min).
+ExecStart=/home/ubuntu/day_trader_pro/venv/bin/python /home/ubuntu/day_trader_pro/tools/forward_scoring.py --part 1
+TimeoutStartSec=14400

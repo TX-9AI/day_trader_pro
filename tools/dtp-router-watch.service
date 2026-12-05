@@ -1,0 +1,13 @@
+[Unit]
+Description=day_trader_pro alert-router watchdog: health fresh + nothing undelivered (dtp r596 / WATCH.1; installed by tools/install_control_watch.sh)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/day_trader_pro
+# A stalled router cannot carry its own alarm: the push goes straight to Telegram (this file) when health.json is stale.
+EnvironmentFile=/home/ubuntu/day_trader_pro/.env
+ExecStart=/home/ubuntu/day_trader_pro/venv/bin/python /home/ubuntu/day_trader_pro/tools/control_watch.py router-watch
+TimeoutStartSec=60
+MemoryMax=300M

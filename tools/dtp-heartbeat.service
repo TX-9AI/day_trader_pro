@@ -1,0 +1,13 @@
+[Unit]
+Description=day_trader_pro outside heartbeat: one HTTPS ping to Healthchecks.io when the router is healthy and every LIVE box acked (dtp r596 / WATCH.1; installed by tools/install_control_watch.sh)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/day_trader_pro
+# No credentials file: the ping URL is read from SSM at run time (control's instance role) and never written down.
+ExecStart=/home/ubuntu/day_trader_pro/venv/bin/python /home/ubuntu/day_trader_pro/tools/control_watch.py heartbeat
+# SSM 10 s + GET 5 s; fire-and-forget, nothing waits on it.
+TimeoutStartSec=40
+MemoryMax=200M

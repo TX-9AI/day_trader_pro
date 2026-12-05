@@ -1,0 +1,10 @@
+[Unit]
+Description=live-box check at 09:27 ET on weekdays (holidays: refused by the script) (dtp r596 / WATCH.1)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:27:00 America/New_York
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

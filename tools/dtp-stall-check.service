@@ -1,0 +1,12 @@
+[Unit]
+Description=day_trader_pro hourly stall / overrun check: lock holders, failed dtp units, planned.tsv overruns (dtp r596 / WATCH.1; installed by tools/install_control_watch.sh)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/day_trader_pro
+EnvironmentFile=/home/ubuntu/day_trader_pro/.env
+ExecStart=/home/ubuntu/day_trader_pro/venv/bin/python /home/ubuntu/day_trader_pro/tools/control_watch.py stall
+TimeoutStartSec=120
+MemoryMax=300M

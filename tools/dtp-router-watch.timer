@@ -1,0 +1,10 @@
+[Unit]
+Description=alert-router watchdog every 2 min, 09:25 ET to 5 min after the close on trading days (window and holidays: the script) (dtp r596 / WATCH.1)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09..16:00/2:00 America/New_York
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

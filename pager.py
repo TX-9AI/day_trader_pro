@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-# day_trader_pro/pager.py — v0.2.0
+# day_trader_pro/pager.py — v0.2.1
+# v0.2.1 (2026-12-03) — dtp r596 / WATCH.1 — THE ROUTER REMEMBERS WHEN EACH BOX LAST TOOK ITS ACK LINE. write_ack()
+#   records the epoch of every successful write down a box's stream (self.ack_ok {box: epoch}); the router copies it
+#   into health.json as "acked", which tools/control_watch.py's outside heartbeat reads (no box call). Nothing else
+#   changes: what is written, when, and to whom are as v0.2.0.
 # v0.2.0 (2026-11-02) — PAGE.2 — THE STREAM ALSO CARRIES THE FULL ALERT, AND IN ROUTER MODE IT ACKS. OTV5 r71
 #   (notifications/alert_route v5.0) writes every alert of a managed box as `[alert] {json}` (and `[alerted] <id>` when
 #   the box had to send one itself after control did not ack it) through the same pager logger. The remote grep now
@@ -54,7 +58,7 @@ import config
 import ettime
 import ssh_util
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 # The fixed code table — OTV5 notifications/pager.py PAGE_CODES; anything else is dropped here.
 PAGE_CODES = frozenset({"UP", "DN", "ENT", "EXT", "SUM", "HCF", "BLD", "SEE", "RCU", "EXR", "SLC", "ADP", "ORF",
@@ -181,6 +185,7 @@ class Pager:
         self.healthy_fn = healthy_fn or (lambda: True)
         self.alert_seen = set()   # (box, id)
         self.acks = {}            # box -> {src: [n, ...]} (insertion order = recency)
+        self.ack_ok = {}          # v0.2.1: box -> epoch of the last ack line written down its stream
         self.stdin_locks = {}
         self.lock = threading.Lock()
         self.seen = set()
@@ -298,6 +303,7 @@ class Pager:
             with lk:
                 child.stdin.write(self.ack_line(box) + "\n")
                 child.stdin.flush()
+            self.ack_ok[box] = time.time()
             return True
         except Exception:                                       # noqa: BLE001
             return False

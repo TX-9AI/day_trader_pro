@@ -1,0 +1,10 @@
+[Unit]
+Description=outside heartbeat every 5 min, 09:30 ET to the close on trading days (half days 13:00; window and holidays: the script) (dtp r596 / WATCH.1)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09..16:00/5:00 America/New_York
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

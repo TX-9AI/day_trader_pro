@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-# day_trader_pro/alert_router.py — v0.5.0
+# day_trader_pro/alert_router.py — v0.5.1
+# v0.5.1 (2026-12-03) — dtp r596 / WATCH.1 — health.json CARRIES "acked": {box: epoch of the last ack line the pager
+#   wrote down that box's stream} (pager v0.2.1), so control's outside heartbeat (tools/control_watch.py heartbeat)
+#   can require every LIVE box to have heard control within 5 minutes without calling a box. Nothing else changes.
 # v0.5.0 (2026-12-01) — dtp r592 / ROUTE.3 — TRIAGED, BUNDLED, INVESTIGATED, IN ORDER. 12-01 10:12 CVX 9bc79f50: the box
 #   paged "LIVE close NOT FILLED by deadline .. position stays OPEN; re-pricing and retrying" (a MSG: grouped 20 s)
 #   and 3.6 s later "CVX CLOSED .. pnl=$-8.00" (an EXT: P2, sent at once), so Telegram showed "stays OPEN" AFTER the
@@ -123,7 +126,7 @@ import alert_triage
 import config
 import ettime
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 
@@ -1143,7 +1146,7 @@ class Router:
             n += 1
         return n
 
-    def write_health(self, followed=()):
+    def write_health(self, followed=(), acked=None):
         try:
             h = {"ts": round(self.clock(), 3), "healthy": self.healthy(), "queue": self.pending(),
                  "episodes": [{"cause": e.cause, "blind": list(e.blind), "recovered": list(e.recovered)}
@@ -1151,6 +1154,8 @@ class Router:
                  "followed": sorted(followed), "dropped": self.dropped, "pid": os.getpid(),
                  "holds": len(self.holds), "bundle": len(self.bundle),
                  "investigations": sum(1 for i in list(self.inv.values()) if not i["done"])}
+            if acked is not None:                               # v0.5.1: the outside heartbeat's per-box gate
+                h["acked"] = {str(b): round(float(v), 3) for b, v in dict(acked).items()}
             tmp = os.path.join(self.state_dir, "health.json.tmp")
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(h, fh)
@@ -1294,7 +1299,7 @@ def run(dry_run=False, state_dir=None, discover_fn=None, stop=None):
         r.poll_outbox()
         r.tick()
         if time.time() - last_health >= 5.0:
-            r.write_health(followed=list(pg.streams))
+            r.write_health(followed=list(pg.streams), acked=dict(pg.ack_ok))
             last_health = time.time()
         stop.wait(0.25)
     pg.stop.set()

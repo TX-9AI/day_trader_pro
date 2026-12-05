@@ -1,0 +1,10 @@
+[Unit]
+Description=nightly forward scoring part 1 at 18:41 ET on weekdays (holidays and half days: skipped by the script) (dtp r596 / WATCH.1)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:41:00 America/New_York
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

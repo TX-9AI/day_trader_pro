@@ -1,0 +1,16 @@
+[Unit]
+Description=day_trader_pro nightly forward scoring part 2: the 3 hold/fold scorers (L-27, L-29, L-30b) (dtp r596 / WATCH.1; installed by tools/install_control_watch.sh)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/reviews
+EnvironmentFile=/home/ubuntu/day_trader_pro/.env
+# ~/bin/heavy starts a user scope (systemd-run --user): the user manager of ubuntu (linger on) is reached through these.
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+# Half days and holidays: skipped by the script. One retry for missing inputs (part 1 at 19:30 ET, part 2 +45 min).
+ExecStart=/home/ubuntu/day_trader_pro/venv/bin/python /home/ubuntu/day_trader_pro/tools/forward_scoring.py --part 2
+TimeoutStartSec=14400
