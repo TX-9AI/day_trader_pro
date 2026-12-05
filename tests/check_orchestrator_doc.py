@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-# day_trader_pro/tests/check_orchestrator_doc.py — v1.1
+# day_trader_pro/tests/check_orchestrator_doc.py — v1.2
+# v1.2 (2026-12-05) — dtp r599 / WAKE.1. O1 REPOINTED to the operator's 2026-12-04 ruling ("No floor. No
+#   discretionary. Every tagged instance wakes & trades."): there is no selection to describe any more, so O1 asks
+#   the AST that orchestrator.py references none of ALWAYS_ON, MAX_DISCRETIONARY, _load_selection, selector, and
+#   the prose that it claims no floor and no discretionary selection. O2 / O3 unchanged.
 # v1.1 (2026-09-24) — r423 / OPS.47. REPOINTED: the wake is governed by
 #   FLEET_TAG_KEY / FLEET_TAG_VALUE now, so O2 demands the prose name THOSE
 #   rather than the retired baseline constants, and O3 becomes a CREEP
@@ -88,30 +92,19 @@ def main():
         if "SUPERSEDED" not in para.upper()
     )
 
-    # Does the CODE select, or not? Asked of the AST, never of the prose.
-    selects = any(
-        isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Name)
-        and n.func.id == "_load_selection"
-        for n in ast.walk(tree)
-    )
-
-    # ── O1 — the prose may not deny what the code does ─────────────────────
-    denies = re.findall(
-        r"(?i)(SELECTION RETIRED|only\s+SPX\s*\+\s*QQQ|"
-        r"wakes?\s+ONLY\s|baseline[- ]only\s+wake\b|no model is called)",
-        prose)
-    if selects:
-        report("O1", not denies,
-               "prose agrees with the code: main() selects and the prose "
-               "does not deny it"
-               if not denies else
-               f"main() CALLS _load_selection() but the prose claims "
-               f"{sorted(set(d.strip() for d in denies))} — the file "
-               f"contradicts itself")
-    else:
-        report("O1", not prose.strip() == "",
-               "code does NOT select; prose must say so (inverted case)")
+    # ── O1 (v1.2, r599) — no floor and no selection, in the code or the prose ──
+    gone = {"ALWAYS_ON", "MAX_DISCRETIONARY", "_load_selection", "_push_brief_flags", "selector"}
+    refs = sorted({n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id in gone}
+                  | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr in gone}
+                  | {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+                     for a in n.names if a.name in gone}
+                  | {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in gone})
+    claims = re.findall(r"(?i)(ALWAYS_ON|MAX_DISCRETIONARY|floor wakes|discretionary selection|selector\.select|"
+                        r"only\s+SPX\s*\+\s*QQQ)", prose)
+    report("O1", not refs and not claims and prose.strip() != "",
+           "code and prose carry no floor and no selection (every tagged box wakes)"
+           if not (refs or claims) else
+           f"code references {refs or 'none'}; prose claims {sorted(set(claims)) or 'none'}")
 
     # ── O2 — name the constants THAT NOW GOVERN ────────────────────────────
     # 🔴 r423 — REPOINTED, NOT LOOSENED. This check asked for ALWAYS_ON and

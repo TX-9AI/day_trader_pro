@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/test_audit_20260823.py  v1.0
+day_trader_pro/tests/test_audit_20260823.py  v1.1
 Executing pins for the 2026-08-23 adversarial audit (F2, F7, F10). Plain
 script, exit code, no pytest.
 
+v1.1  2026-12-05  dtp r599 / WAKE.1 — B3 pins s3_sweep.PANEL to config.UNIVERSE (selector.py is deleted).
 v1.0  2026-08-23  Born RED at r221 on all three.
 
   B1  s3_sweep refuses --dups on a whole-file datatype, and refuses a
@@ -14,7 +15,7 @@ v1.0  2026-08-23  Born RED at r221 on all three.
   B2  The conductor's verify filter lets the COUNTER DRIFT line through, so
       takedown() can take a drifted box down. Pin = feed takedown() a raw
       that has been through the real grep filter.
-  B3  s3_sweep.PANEL is selector.PANEL, not a fourth copy.
+  B3  s3_sweep.PANEL is config.UNIVERSE, not a fourth copy (v1.1, dtp r599: selector.py is deleted).
 
 Run:  cd ~/day_trader_pro && python3 tests/test_audit_20260823.py
 """
@@ -111,14 +112,15 @@ def b2():
 
 
 def b3():
+    # r599 / WAKE.1: selector.py is deleted; the one list is config.UNIVERSE.
     import s3_sweep as sw
-    import selector
-    check("B3 s3_sweep.PANEL == selector.PANEL (one list, not four)",
-          set(sw.PANEL) == set(s.upper() for s in selector.PANEL),
-          f"sweep={sorted(sw.PANEL)} selector={sorted(selector.PANEL)}")
+    import config
+    check("B3 s3_sweep.PANEL == config.UNIVERSE (one list, not four)",
+          set(sw.PANEL) == set(s.upper() for s in config.UNIVERSE),
+          f"sweep={sorted(sw.PANEL)} universe={sorted(config.UNIVERSE)}")
     src = open(sw.__file__, encoding="utf-8").read()
-    check("B3b the sweep reads selector.PANEL in source, not only by coincidence",
-          "_sel.PANEL" in src or "selector.PANEL" in src.split('"""', 2)[-1])
+    check("B3b the sweep reads config.UNIVERSE in source, not only by coincidence",
+          "config.UNIVERSE" in src.split('"""', 2)[-1])
 
 
 def main() -> int:

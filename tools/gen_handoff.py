@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tools/gen_handoff.py  v1.6
+tools/gen_handoff.py  v1.7
+v1.7  2026-12-05  dtp r599 / WAKE.1 — the clock note says the morning unit wakes every tagged box (no floor, no
+      discretionary); config.ALWAYS_ON / MAX_DISCRETIONARY are deleted.
 v1.6  2026-11-08  r532 / OTV4DEP.1 — THE HANDOFF POINTS A FRESH THREAD AT OTV5, NOT THE FROZEN TREE. The reading list
       (WORKING_AGREEMENT, GENESIS, BACKLOG), the GENESIS row count and the OPEN ROWS list all read
       ~/options-trader-v4/docs, frozen since otv4 r500: a new thread was told to read the predecessor's contract and
@@ -351,8 +353,8 @@ def main():
     print("THE SCHEDULED CLOCK — what runs without anyone asking (measured)")
     print(_timers())
     print("  The fleet is NORMALLY DOWN overnight and outside RTH. Down is not a")
-    print("  fault. The morning unit wakes config.ALWAYS_ON + MAX_DISCRETIONARY —")
-    print("  read those constants, do not assume the count.")
+    print("  fault. The morning unit wakes EVERY box tagged config.FLEET_TAG_KEY=")
+    print("  FLEET_TAG_VALUE (r599: no floor, no discretionary) — count the tags.")
     print()
     print("READ THESE, IN THIS ORDER — Rule #1: ALWAYS adhere to the WORKING AGREEMENT.")
     print("  1. docs/WORKING_AGREEMENT.md — IN FULL. It is the contract, and §0 and §38")

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""day_trader_pro/tests/test_stream_coverage.py — v1.4
+"""day_trader_pro/tests/test_stream_coverage.py — v1.5
+v1.5  2026-12-05 — dtp r599 / WAKE.1. selector.py is deleted; the map is simulated as config.UNIVERSE and S9's
+      fallback is config.UNIVERSE (warehouse_coverage v1.14). Assertions otherwise unchanged.
 v1.4  2026-11-08 — dtp r536 / CHK.12. S4b and S14 follow the SHD.5 ruling (r413): `shadow` is DEAD,
 so an absent box is not a gap and the row carries the ruling. They had asserted the 09-05
 LIVE state and been red since 09-21. Fixtures unchanged.
 v1.3  2026-10-03 — dtp r457 / OPS.64. panel() READS THE INSTANCE MAP. This test
-      simulates the map as selector.PANEL (so every fixture that sets the panel
+      simulates the map as config.UNIVERSE (so every fixture that sets the panel
       still sets the expected boxes) and S9 is RE-POINTED BY THE RULING: the
-      map wins; an empty or unreadable map falls back to selector.PANEL; both
+      map wins; an empty or unreadable map falls back to config.UNIVERSE; both
       empty still refuses.
 v1.2  2026-09-05 — dtp r284. A1-A4 pin ACCEPTED_LOSS: a closed absence renders
 as explained rather than as a gap, prints its reason EVERY run, and — the case
@@ -98,9 +100,9 @@ class FakeS3:
 def main():
     try:
         import warehouse_coverage as wc
-        import selector as _map_src
+        import config as _map_src
         # r457 — the instance map, simulated as the panel the fixture sets
-        wc._members = lambda: list(_map_src.PANEL)
+        wc._members = lambda: list(_map_src.UNIVERSE)
     except Exception as exc:                                    # noqa: BLE001
         check("S0 warehouse_coverage is importable", False,
               f"{type(exc).__name__}: {exc}")
@@ -223,23 +225,23 @@ def main():
           wc._base("NVDA_EXT") == "NVDA" and wc._base("NVDA") == "NVDA")
 
     # ══ S9 — r457: THE INSTANCE MAP WINS, THE PANEL IS THE FALLBACK ══════
-    import selector
+    import config
     _real_members = wc._members
     try:
         wc._members = lambda: ["MAPA", "MAPB"]
-        check("S9 panel() returns the INSTANCE MAP's boxes, not selector.PANEL",
+        check("S9 panel() returns the INSTANCE MAP's boxes, not config.UNIVERSE",
               wc.panel() == ["MAPA", "MAPB"], str(wc.panel()[:3]))
         wc._members = lambda: []
-        check("S9a an EMPTY map falls back to selector.PANEL",
-              wc.panel() == list(selector.PANEL), str(wc.panel()[:3]))
+        check("S9a an EMPTY map falls back to config.UNIVERSE",
+              wc.panel() == list(config.UNIVERSE), str(wc.panel()[:3]))
         def _boom():
             raise RuntimeError("EC2 unavailable")
         wc._members = _boom
-        check("S9c an UNREADABLE map falls back to selector.PANEL",
-              wc.panel() == list(selector.PANEL), str(wc.panel()[:3]))
+        check("S9c an UNREADABLE map falls back to config.UNIVERSE",
+              wc.panel() == list(config.UNIVERSE), str(wc.panel()[:3]))
         wc._members = lambda: []
-        saved = selector.PANEL
-        selector.PANEL = []
+        saved = config.UNIVERSE
+        config.UNIVERSE = []
         try:
             wc.panel()
             check("S9b map AND panel empty refuses rather than grading a guess",
@@ -248,7 +250,7 @@ def main():
             check("S9b map AND panel empty refuses rather than grading a guess",
                   True)
         finally:
-            selector.PANEL = saved
+            config.UNIVERSE = saved
     finally:
         wc._members = _real_members
 
@@ -270,16 +272,16 @@ def main():
     # Q11 measured width and never VALUES, which is exactly how a units bug rode
     # along inside a formatting change — so S11b reads the numbers back too.
     import io, contextlib
-    import selector as _sel
-    _saved = _sel.PANEL
-    _sel.PANEL = want
+    import config as _sel
+    _saved = _sel.UNIVERSE
+    _sel.UNIVERSE = want
     try:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             wc.report_streams(FakeS3(bucket), [DAY], counts=True)
         lines = buf.getvalue().splitlines()
     finally:
-        _sel.PANEL = _saved
+        _sel.UNIVERSE = _saved
     widest = max(len(l) for l in lines)
     check("S11 no rendered line exceeds 90 chars (Termius on a phone)",
           widest <= 90, f"widest {widest}")
@@ -341,7 +343,7 @@ def main():
     # both investigated to a conclusion. Without this the board carries two red
     # lines forever, and a permanent red is what stops a board being read.
     import io, contextlib
-    import selector
+    import config
     DAY3 = "2026-09-03"
     want3 = ["NVDA", "QQQ"]
     b3 = {"eod":     {DAY3: {"NVDA": 1}},          # QQQ absent — accepted
@@ -357,15 +359,15 @@ def main():
           f"{by3.get('eod', {}).get('verdict')} {by3.get('eod', {}).get('missing')}")
     # ⚠️ IT PRINTS, IT DOES NOT VANISH. An absence quietly removed from the
     # board is as bad as one that cries wolf — nobody would learn of the hole.
-    _panel = selector.PANEL
-    selector.PANEL = want3
+    _panel = config.UNIVERSE
+    config.UNIVERSE = want3
     try:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc3 = wc.report_streams(FakeS3(b3), [DAY3])
         out3 = buf.getvalue()
     finally:
-        selector.PANEL = _panel
+        config.UNIVERSE = _panel
     check("A1b ...and it prints every run, naming the box and the reason",
           "QQQ: accepted loss" in out3 and "pnl_today.json" in out3)
     # ⚠️ RE-DERIVED: the first draft asserted rc==0, which is a claim about the
@@ -403,14 +405,14 @@ def main():
     by3d = {r["stream"]: r for r in d3d["rows"]}
     check("A4 an accepted loss whose data is PRESENT renders RESOLVED",
           by3d["eod"]["verdict"] == "RESOLVED", by3d["eod"]["verdict"])
-    selector.PANEL = want3
+    config.UNIVERSE = want3
     try:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             rc4 = wc.report_streams(FakeS3(b3d), [DAY3])
         out4 = buf.getvalue()
     finally:
-        selector.PANEL = _panel
+        config.UNIVERSE = _panel
     check("A4b ...and it FAILS rather than sitting quietly on a green board",
           rc4 != 0, f"rc={rc4}")
     check("A4c ...and it says to delete the entry",

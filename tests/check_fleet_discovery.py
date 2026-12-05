@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_fleet_discovery.py  v1.1
+tests/check_fleet_discovery.py  v1.2
+v1.2  2026-12-05  dtp r599 / WAKE.1 — F3 REPOINTED: there is no floor. The operator, 2026-12-04: "No floor. No
+      discretionary. Every tagged instance wakes & trades." An empty discovery is still empty here; the caller
+      (instance_registry.roster) wakes the LAST KNOWN tagged roster and pages (tests/check_wake_roster.py). F3
+      now pins that config.ALWAYS_ON is gone, so no code can fall back to a subset of the roster.
 v1.1  2026-11-27  dtp r593 / FLEETCUT.1 — F5 follows the retirement. It pinned r423's "AAL and SOFI joined the
       reporting universe"; AAL has no box and left config.UNIVERSE with NVDA, AMD, META, CRM and AVGO (retired by the
       operator 2026-11-27). F5 now pins SOFI present and no config.RETIRED_BOXES name in UNIVERSE. F1-F4 unchanged:
@@ -124,10 +128,10 @@ def main():
         # ── F3 — an empty fleet is empty, and the CALLER floors it ───────
         ec2ops._ec2 = lambda: _FakeEC2([("NOPE", "running", {})])
         got = dbt()
-        floor = list(getattr(config, "ALWAYS_ON", []))
-        ck("F3", got == {} and len(floor) >= 1,
-           f"discovery returned {sorted(got)} (want empty) and ALWAYS_ON floor "
-           f"is {floor} (must be non-empty so a blind morning still trades)")
+        floorless = not hasattr(config, "ALWAYS_ON")
+        ck("F3", got == {} and floorless,
+           f"discovery returned {sorted(got)} (want empty); config.ALWAYS_ON gone: {floorless} "
+           f"(r599: a blind morning wakes the last known roster, never a floor)")
 
         # ── F4 — UNIVERSE DOES NOT GATE THE WAKE ─────────────────────────
         alien = "ZZZZ"

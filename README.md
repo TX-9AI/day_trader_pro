@@ -1,7 +1,8 @@
 # day_trader_pro
 
 _README updated 2026-10-25 (DOC.7): the fleet runs **OTV5**, not options_trader_v3. 2026-11-21 (dtp r569, RECAP.1): the
-evening timer chain below, with the daily recap PDF._
+evening timer chain below, with the daily recap PDF. 2026-12-05 (dtp r599, WAKE.1): no floor, no discretionary
+selection - every tagged box wakes and trades; selector.py is gone._
 
 Autonomous control layer that unifies **market_brief_v1** (the morning research
 brief) and the **OTV5** trading fleet (`TX-9AI/OTV5`; every box since its
@@ -26,12 +27,11 @@ dtp tools still read it — `DTP_OTV4_DIR`).
 
 ```
  09:15 ET  market_brief runs -> Telegram report + writes report.json
- 09:17 ET  orchestrator (dtp-morning.timer): ALWAYS_ON (SPX+QQQ) + EXACTLY
-           MAX_DISCRETIONARY (13) names — model concurs/swaps on the brief's
-           move_ranked, deterministic backfill guarantees the count -> start
-           EXACTLY 15 boxes -> push each box its signed move-strength
-           (~/brief_flags.json, the setup-score nudge) -> Telegram wake msg
-           (rank + score per pick, plus the "just missed" list)
+ 09:17 ET  orchestrator (dtp-morning.timer): wakes EVERY box tagged
+           Project=day_trader (the roster; r599: no floor, no discretionary)
+           -> Telegram wake msg "morning wake: N of M tagged boxes" + parity
+           (a box with no HEAD is a gap). Discovery failed or empty -> the
+           LAST KNOWN tagged roster wakes and the operator is paged CRITICAL
  staged    wake_and_bake: staged small-group wake of the NON-trading boxes to
            pull candles (wake -> git bake -> restart -> STOP), so every symbol's
            feed store stays warm without running 29 bots
@@ -99,13 +99,12 @@ Each unit ships in `tools/` and is installed by the operator with its `tools/ins
 - **Report from the box, stop from control.** P&L lives in each bot's DB, so the
   bot writes it. Control has the fleet view + authority, so it stops. A crashed
   box that never wrote still gets stopped (shown as "P&L missing").
-- **Bots are always standalone.** Control only ever *starts a box*, *reads a
-  file*, and *pushes a flags file*. It never injects what to trade. Any bot runs
+- **Bots are always standalone.** Control only ever *starts a box* and *reads a
+  file*. It never injects what to trade. Any bot runs
   by hand, anytime — "deco mode."
-- **Untrusted model output.** The selector treats the model's picks like a
-  broker fill: strict schema, EXACTLY-N contract with deterministic backfill
-  from `move_ranked`, forced SPX+QQQ floor, fallback to floor-only on any error.
-  Worst case is a 2-box day, never an over-exposed one.
+- **The tag is the roster.** Every instance tagged `Project=day_trader` wakes
+  and trades (the operator, 2026-12-04: "No floor. No discretionary."). A blind
+  discovery wakes the last known tagged roster and pages; never a subset.
 - **Keyless where it counts.** AWS actions use an IAM instance role. SSH pulls
   use one locked-down `.pem` on control.
 - **Parity invariant.** Fleet boxes (`~/options-trader`, an OTV5 checkout) and
@@ -119,28 +118,24 @@ Each unit ships in `tools/` and is installed by the operator with its `tools/ins
 
 ---
 
-## Selection logic (current: exactly-15)
+## The roster (r599 / WAKE.1)
 
-`ALWAYS_ON = [SPX, QQQ]` always trades. `MAX_DISCRETIONARY = 13` — the model
-concurs on or swaps within the brief's `move_ranked`; deterministic backfill
-guarantees exactly 13 discretionary names even on partial/invalid model output.
-Total running fleet: **exactly 15** (or 2, on selection fallback). Each waked
-box receives its signed move-strength via `~/brief_flags.json` for the bot's
-setup-score nudge.
-
-History, because it explains the code's changelog: v0.2.0 (07-10) **retired**
-model selection (a week of running all 29 showed the strongest-R trades were
-not the model's picks); v0.3.0 (07-15) **restored** report-driven selection at a
-fixed fleet size — the difference is the model no longer *originates* picks, it
-concurs/swaps on the reporter's own ranking, and the count is deterministic.
+Every live instance tagged `config.FLEET_TAG_KEY=FLEET_TAG_VALUE`
+(`Project=day_trader`) wakes and trades; control is refused by name. Each good
+discovery is saved to `data/last_tagged_fleet.json`; if discovery fails or
+returns nothing, that last known roster wakes and the operator is paged
+CRITICAL (with no saved roster, `config.UNIVERSE` wakes, also paged). A tagged
+box outside `config.UNIVERSE` wakes too and is named. There is no floor and no
+discretionary selection (the operator, 2026-12-04); `selector.py`,
+`ALWAYS_ON` and `MAX_DISCRETIONARY` were deleted at r599.
 
 ---
 
 ## The three notification types
 
-1. **Morning wake** (control): which servers are starting, floor vs pick with
-   reporter rank + signal score, near-miss list, instance IDs + confirmed
-   running state.
+1. **Morning wake** (control): "morning wake: N of M tagged boxes", one line
+   per box (instance ID + confirmed running state), the parity line (every
+   woken box counted; a box with no HEAD is a gap).
 2. **Per-bot real-time** (each bot, direct & unchanged): startup, shutdown,
    trade entered, trade exited.
 3. **EOD unified** (control): one message with every symbol's P&L, the net,
@@ -153,12 +148,11 @@ concurs/swaps on the reporter's own ranking, and the count is deterministic.
 
 | File | Role |
 |------|------|
-| `config.py` | universe (29), ALWAYS_ON, MAX_DISCRETIONARY=13, region, caps, SSH settings, paths, mock switches |
+| `config.py` | reporting universe (9), fleet tag, region, caps, SSH settings, paths, mock switches |
 | `control_state.py` | master switch (ENABLED / DISABLED) |
 | `instance_registry.py` | tag → instance-ID discovery, cache, reconcile, swap/pin |
 | `ec2ops.py` | all EC2 calls (describe/start/stop) + private IPs + mock |
-| `selector.py` | v0.2.0 — EXACTLY-N concur/swap selection over `move_ranked`, validation, floor + fallback |
-| `orchestrator.py` | v0.2.1 — morning wake flow (rank/score transparency in the wake message) |
+| `orchestrator.py` | v0.9.0 — morning wake: every tagged box (last known roster + CRITICAL page if discovery fails), one-roster wake message, parity with gaps |
 | `wake_and_bake.py` | v1.2 — staged small-group wake→git-bake→restart→STOP of non-trading boxes (the candle-warm pass; also the full-fleet deploy vehicle, devtools option 23) |
 | `eod_report.py` | EOD: SSH-pull all P&L, stop all, one unified message |
 | `eod_conductor.py` | **v1.5.1** — EOD chain conductor: backfill → harvest → consolidate → **auto_label (phase 6, v1.4.0)** → regime replay → excursion (phase 7) → **conditional tables (phase 8, v1.5.0)**. Always-run, warn-never-stop. `--no-regime` / `--no-tables` skip either analysis phase. v1.5.1: a backfill cap-guard refusal is reported as a fleet-state problem, not a DXFeed one |
@@ -248,7 +242,7 @@ Stored in `~/day_trader_pro/.env` (gitignored), loaded via `.bashrc`:
 DTP_TELEGRAM_TOKEN=...        # control-server bot (shared with the brief bot)
 DTP_TELEGRAM_CHAT_ID=...
 DTP_REPORT_JSON=/home/ubuntu/day_trader_pro/data/report.json
-ANTHROPIC_API_KEY=...         # enables the concur/swap selection call
+ANTHROPIC_API_KEY=...         # no dtp reader since r599 (selector.py deleted); claude launches unset it
 DTP_EXCURSION_LIVE=1          # optional: add the live excursion report
 DTP_CONTROL_REPO=...          # optional: control's trading checkout (default ~/OTV5)
 DTP_OTV4_DIR=...              # optional: otv4 checkout some R-suite tools still read (default ~/options-trader-v4)

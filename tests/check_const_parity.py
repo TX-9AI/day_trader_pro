@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_const_parity.py  v1.1
+day_trader_pro/tests/check_const_parity.py  v1.2
+v1.2  2026-12-05  dtp r599 / WAKE.1 — P7 follows the deletion of selector.py: s3_sweep.PANEL is config.UNIVERSE and no
+      literal fleet list is left in s3_sweep.py.
 v1.1  2026-11-15  dtp r562 / B5.9 — hygiene item 9 (the 11-14 Saturday brief section 5): THE FOURTH BUCKET COPY, AND
       THE STUDY KIT. OTV5 tools/capture_all.py (r94) carries the bucket default too, outside P1 - it must keep its own
       copy (check_capture_all C2: capture_all imports nothing from warehouse/), so P1 now pins it and the new P2b
@@ -30,7 +32,7 @@ v1.0  2026-11-08  dtp r535 / CONST.1 — ONE OWNER FOR EVERY CONSTANT dtp AND OT
   P5  the calendar: dtp market_calendar and OTV5 utils/market_calendar agree on the holiday set, the early closes,
       and the trading-day and half-day verdict of every day 2026-01-01..2050-12-31.
   P6  the dxlink node book: dtp tools/dxlink_probe.FORGET_S == OTV5 data/candle_feed.NODE_FORGET_S.
-  P7  the panel: selector.PANEL and s3_sweep's fallback are config.UNIVERSE (no literal list left in either file).
+  P7  the panel: s3_sweep.PANEL is config.UNIVERSE (v1.2: selector.py is deleted; no literal list in s3_sweep.py).
   P8  wake_and_bake._in_rth follows the calendar: a weekday holiday is not RTH, 11-27 14:00 is not RTH, 11-27 10:00
       and an ordinary 15:59 are, 16:01 is not.
   P9  CONTROL: the extractors flag a fixture pair that differs (bucket, epoch, OTV5_SINCE, forget, and v1.1 the hold
@@ -334,12 +336,12 @@ def main():
 
     # P7
     import config
-    import selector
-    check("P7 selector.PANEL is config.UNIVERSE", list(selector.PANEL) == list(config.UNIVERSE))
-    sel_src, sw_src = read(os.path.join(ROOT, "selector.py")), read(os.path.join(ROOT, "s3_sweep.py"))
+    import s3_sweep
+    check("P7 s3_sweep.PANEL is config.UNIVERSE", s3_sweep.PANEL == set(s.upper() for s in config.UNIVERSE))
+    sw_src = read(os.path.join(ROOT, "s3_sweep.py"))
     lit = re.compile(r'\{?\[?"NVDA", "SPX", "QQQ"')
-    check("P7 no literal fleet list left in selector.py or s3_sweep.py",
-          not lit.search(sel_src) and not lit.search(sw_src))
+    check("P7 no literal fleet list left in s3_sweep.py, and selector.py is gone",
+          not lit.search(sw_src) and not os.path.exists(os.path.join(ROOT, "selector.py")))
 
     # P8
     import wake_and_bake as W

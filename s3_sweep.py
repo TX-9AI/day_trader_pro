@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/s3_sweep.py  v1.6
+day_trader_pro/s3_sweep.py  v1.7
 
+v1.7  2026-12-05  dtp r599 / WAKE.1 — PANEL is config.UNIVERSE: selector.py is deleted (the operator, 2026-12-04: "No floor.
+      No discretionary."). It already was its value (selector.PANEL = list(config.UNIVERSE) since r535); the
+      import and its fallback branch go. Retired and newly tagged boxes stay protected through ALWAYS_KEEP and
+      _engine_boxes / the tagged fleet, unchanged.
 v1.6  2026-11-27  dtp r593 / FLEETCUT.1 — NVDA, AMD, META, CRM, AVGO (retired 2026-11-27, the operator terminates the
       instances) and AAL (no box; it left config.UNIVERSE) JOIN ALWAYS_KEEP, as MU and PLTR did at r455. They leave
       the panel, not the record: their trades are the OTV5 / OTV4TEST engines' history the reports read. They are
@@ -105,18 +109,9 @@ PREFIX = "raw"
 
 # 🔴 THE 15 SYMBOLS THE FLEET ACTUALLY RUNS. Any key naming one of these is
 # UNTOUCHABLE by this tool, whatever the flags say.
-# v1.1 — ONE LIST. selector.PANEL is the commit that defines the fleet; this
-# file must not carry its own copy (r82's failure class: two state holders,
-# one meaning). The literal survives only as a fallback if the import fails.
-try:
-    import selector as _sel                                     # noqa: E402
-    PANEL = set(s.upper() for s in _sel.PANEL)
-    if not PANEL:
-        raise ImportError("selector.PANEL is empty")
-except Exception as _exc:                                       # noqa: BLE001
-    print(f"  ⚠️ selector.PANEL unavailable ({_exc}) — using the built-in "
-          f"fallback list. Do NOT --apply a culled sweep in this state.")
-    PANEL = set(s.upper() for s in config.UNIVERSE)          # r535: config, not a literal copy
+# v1.1 — ONE LIST, never a copy here (r82's failure class: two state holders, one meaning). r599: config.UNIVERSE
+# itself (selector.py, which only re-exported it, is deleted).
+PANEL = set(s.upper() for s in config.UNIVERSE)
 
 # v1.1 — F2. The legacy rule holds only where the push side keyed the object
 # on sha256(canon(record)). Whole-file streams key on the raw bytes and store

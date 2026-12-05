@@ -1,4 +1,7 @@
-# day_trader_pro/docs/ARCHITECTURE.md — v1.2 — 2026-11-27 (body: the 2026-07-29 snapshot)
+# day_trader_pro/docs/ARCHITECTURE.md — v1.3 — 2026-12-05 (body: the 2026-07-29 snapshot)
+
+> v1.3 · 2026-12-05 · dtp r599 / WAKE.1 — no selector and no floor: every tagged box wakes; a blind discovery wakes
+> the last known tagged roster and pages (principle 5 below updated).
 
 > v1.2 · 2026-11-27 · dtp r593 / FLEETCUT.1 — the fleet line reads 9 boxes: NVDA, AMD, META, CRM and AVGO were retired
 > 2026-11-27 (the operator terminates the instances); their history is kept (config.RETIRED_BOXES).
@@ -47,7 +50,7 @@ retiring when the layout moves.
 underneath it:
 
     ~/day_trader_pro/
-        <control plane: harvest, orchestrator, conductor, selector, fleet…>
+        <control plane: harvest, orchestrator, conductor, fleet…>
         market_brief/          module (own repo, own venv, own .env)
         options_trader/        module (own repo, own venv, own .env)
 
@@ -73,7 +76,8 @@ What "modular" has to mean concretely, or the nesting is cosmetic:
    cloned into place.
 5. **De-coupling is deleting a directory.** If removing `market_brief/` breaks
    the control plane rather than degrading it, the seam is wrong. The morning
-   wake should fall back to `ALWAYS_ON` and say so, not fail.
+   wake reads no module at all (r599): it wakes the tagged roster, and a blind
+   discovery falls back to the last known roster and pages, never fails.
 
 ## 4. The coupling seams (all of them, as of 2026-07-29)
 

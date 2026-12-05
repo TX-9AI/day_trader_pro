@@ -27,6 +27,8 @@ data/harvest/
 
 # operational state (local runtime files)
 data/instance_map.json
+# r599 WAKE.1: the last known tagged roster (instance_registry.save_last_fleet)
+data/last_tagged_fleet.json*
 data/mock_state.json
 data/report.json
 data/selection_log.jsonl

@@ -1,4 +1,13 @@
-# day_trader_pro/instance_registry.py — v0.3.0
+# day_trader_pro/instance_registry.py — v0.4.0
+# v0.4.0 (2026-12-05) — dtp r599 / WAKE.1. THE TAG IS THE ROSTER, AND A BLIND DISCOVERY WAKES THE LAST ROSTER IT SAW.
+#   The operator, 2026-12-04: "No floor. No discretionary. Every tagged instance wakes & trades." (REC-20261204-5.)
+#   discover_fleet() now writes every non-empty result to data/last_tagged_fleet.json (tmp + os.replace; best effort,
+#   never raises; skipped under MOCK and under a test runner unless DTP_LAST_FLEET_PATH names the file). NEW roster()
+#   is the one rule for "which boxes": the tagged fleet; if discovery raises or returns nothing, the LAST KNOWN tagged
+#   set from that file (source last_known); if there is no such file, config.UNIVERSE (source universe). Never a subset
+#   and never a floor. discover() with no list and fleet_members() follow it (they fell straight back to UNIVERSE), so
+#   the wake (orchestrator), wake_and_bake and every other reader of "which boxes exist" answer the same way; the
+#   fallback is printed every time ("falling back to ..."). Gate tests/check_wake_roster.py.
 # v0.3.0 (2026-10-25) — dtp r509 / OPS.74. "Instance map" (devtools 1) READS EC2
 #   LIVE. It printed data/instance_map.json - the cache only Reconcile (2) and
 #   Swap (3) write - so its STATE column was whatever AWS said at the last
@@ -91,20 +100,132 @@ def discover_fleet():
     found = ec2ops.describe_by_tag()
     for sym, rec in pinned.items():
         found[sym] = rec                 # a pin outranks discovery
+    if found and not _pins_only(found):
+        save_last_fleet(found)           # r599: the roster a blind morning falls back to
     return found
+
+
+def _pins_only(fleet):
+    """True when every box came from a hand pin, i.e. the tag query itself named nothing."""
+    return bool(fleet) and all((r or {}).get("pinned") for r in fleet.values())
+
+
+# --------------------------------------------------------------------------
+# r599 / WAKE.1 — the last known tagged roster
+# --------------------------------------------------------------------------
+LAST_FLEET_NAME = "last_tagged_fleet.json"
+
+
+def last_fleet_path():
+    """data/last_tagged_fleet.json, or DTP_LAST_FLEET_PATH. None under MOCK or a test runner with no explicit path:
+    a mocked or faked discovery must never become the roster a real morning falls back to, and a gate must never
+    read the live file."""
+    p = os.environ.get("DTP_LAST_FLEET_PATH")
+    if p:
+        return p
+    if getattr(config, "MOCK_AWS", False):
+        return None
+    try:
+        import notify
+        if notify._in_test():
+            return None
+    except Exception:                                            # noqa: BLE001
+        pass
+    return os.path.join(config.DATA_DIR, LAST_FLEET_NAME)
+
+
+def save_last_fleet(fleet, path=None):
+    """Write {saved_at, tag, boxes: {sym: {instance_id}}} atomically. -> the path written, or None. Never raises."""
+    path = path or last_fleet_path()
+    if not path or not fleet:
+        return None
+    try:
+        boxes = {str(s): {"instance_id": (r or {}).get("instance_id")} for s, r in sorted(fleet.items())}
+        body = {"saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "tag": f"{config.FLEET_TAG_KEY}={config.FLEET_TAG_VALUE}", "boxes": boxes}
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(body, fh, indent=1, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        return path
+    except Exception as exc:                                     # noqa: BLE001
+        print(f"  [fleet] could not save the last known roster ({type(exc).__name__})")
+        return None
+
+
+def load_last_fleet(path=None):
+    """-> {"saved_at": str, "boxes": {sym: {"instance_id": ...}}} or None (absent, unreadable or empty)."""
+    path = path or last_fleet_path()
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            body = json.load(fh)
+        boxes = body.get("boxes") or {}
+        if not isinstance(boxes, dict) or not boxes:
+            return None
+        return {"saved_at": str(body.get("saved_at") or "?"),
+                "boxes": {str(s): dict(r or {}) for s, r in boxes.items()}}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def roster():
+    """THE ROSTER (r599 / WAKE.1): the operator's "Every tagged instance wakes & trades".
+    -> {"fleet": {sym: rec}, "source": "tag" | "last_known" | "universe", "why": str, "saved_at": str | None}
+
+      tag         discovery answered: the tagged fleet (pins included), saved as the new last known roster.
+      last_known  discovery raised or returned nothing: the last tagged set it saw (records carry the saved
+                  instance_id, state "unknown"). The caller pages.
+      universe    the same, and no last known file: config.UNIVERSE. The caller pages.
+    Never a subset of the roster and never a floor. Never raises."""
+    pins = {}
+    try:
+        fleet = discover_fleet()
+        why = "" if fleet else "returned no tagged boxes"
+        if _pins_only(fleet):            # the tag named nothing; a pin alone is not the roster
+            pins, fleet, why = fleet, {}, "returned no tagged boxes (only hand-pinned ones)"
+    except Exception as exc:                                     # noqa: BLE001
+        fleet, why = {}, f"failed ({type(exc).__name__}: {str(exc)[:120]})"
+    if fleet:
+        return {"fleet": fleet, "source": "tag", "why": "", "saved_at": None}
+    last = load_last_fleet()
+    if last:
+        out = {s: {"instance_id": r.get("instance_id"), "state": "unknown", "pinned": False}
+               for s, r in sorted(last["boxes"].items())}
+        out.update(pins)                 # a pin still outranks the saved id
+        return {"fleet": out, "source": "last_known", "why": why, "saved_at": last["saved_at"]}
+    out = {s: {} for s in config.UNIVERSE}
+    out.update(pins)
+    return {"fleet": out, "source": "universe", "why": why, "saved_at": None}
+
+
+def roster_note(r):
+    """One line naming a non-tag roster: what failed and what is used instead ("" for the tag)."""
+    if r["source"] == "tag":
+        return ""
+    if r["source"] == "last_known":
+        return (f"fleet discovery {r['why']}; falling back to the LAST KNOWN tagged roster "
+                f"({len(r['fleet'])}, saved {r['saved_at']})")
+    return (f"fleet discovery {r['why']} and there is no last known roster; falling back to "
+            f"config.UNIVERSE ({len(r['fleet'])})")
 
 
 def discover(symbols=None):
     """
-    Query EC2 for the given symbols (default: full universe) and return a
+    Query EC2 for the given symbols (default: the roster, r599) and return a
     fresh {symbol: {"instance_id","state"}} dict. Pinned entries from the
     cache are preserved and take precedence over discovery.
     """
     if not symbols:
-        fleet = _fleet_or_none()
-        if fleet:
-            return fleet, {}
-        symbols = list(config.UNIVERSE)
+        r = roster()                     # r599: tag -> last known roster -> config.UNIVERSE
+        if r["source"] == "tag":
+            return r["fleet"], {}
+        print(f"  [fleet] {roster_note(r)}")
+        symbols = sorted(r["fleet"])
     cache = load_map()
     pinned = {s: r for s, r in cache["instances"].items() if r.get("pinned")}
 
@@ -125,27 +246,13 @@ def discover(symbols=None):
     return result, ambiguous
 
 
-def _fleet_or_none():
-    """The tagged fleet, or None (with the reason printed) when it cannot be
-    used — the caller then falls back to config.UNIVERSE BY NAME."""
-    try:
-        fleet = discover_fleet()
-    except Exception as exc:                                     # noqa: BLE001
-        print(f"  [fleet] instance map unavailable ({type(exc).__name__}); "
-              f"falling back to config.UNIVERSE ({len(config.UNIVERSE)})")
-        return None
-    if not fleet:
-        print(f"  [fleet] instance map returned NO tagged boxes; falling back "
-              f"to config.UNIVERSE ({len(config.UNIVERSE)})")
-        return None
-    return fleet
-
-
 def fleet_members():
-    """Which boxes exist — the tagged fleet, sorted. Never empty unless
-    config.UNIVERSE is (the fallback, printed when used)."""
-    fleet = _fleet_or_none()
-    return sorted(fleet) if fleet else sorted(config.UNIVERSE)
+    """Which boxes exist — the roster (r599): the tagged fleet, else the last known tagged roster, else
+    config.UNIVERSE (the fallback is printed when used). Sorted."""
+    r = roster()
+    if r["source"] != "tag":
+        print(f"  [fleet] {roster_note(r)}")
+    return sorted(r["fleet"])
 
 
 def resolve(symbols):

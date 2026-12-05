@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-# day_trader_pro/warehouse_coverage.py — v1.13
+# day_trader_pro/warehouse_coverage.py — v1.14
+# v1.14 (2026-12-05) — dtp r599 / WAKE.1. panel()'s fallback is config.UNIVERSE (selector.py, which only re-exported it,
+#   is deleted with the floor and the discretionary selector - the operator, 2026-12-04: "No floor. No discretionary.").
+#   Still raises on an empty list rather than grading a guess.
 # v1.13 (2026-11-29) — dtp r588 / R2 of the Saturday brief 2026-11-28 (the operator, 2026-11-28: "The Sunday work list &
 #   briefing recommendations are a yes"). (a) A HALF DAY'S PLAN CHECKS AND STRATEGY NOTES ARE SILENT, NOT A GAP. On
 #   2026-11-27 (13:00 close) `derived_plan_check` and `derived_strategy_note` read `MISS: ALL 9 live`. Read on 11-29
@@ -423,9 +426,9 @@ def _members():
 def panel():
     """The trading panel, from its ONE authority.
 
-    🔑 `selector.PANEL` is named there and nowhere else (r185). A copy here
-    would be the fourth place one fact lives, which is exactly how the fleet
-    count sat wrong on the README front page for nine days.
+    🔑 The tagged fleet first; its fallback is `config.UNIVERSE`, named there
+    and nowhere else (r185, r599). A copy here would be one more place one fact
+    lives, which is how the fleet count sat wrong on the README for nine days.
     Raises rather than defaulting: a coverage report that silently invents its
     own expected set reports success it did not measure (dtp r250).
     """
@@ -435,13 +438,13 @@ def panel():
             return p
     except Exception as exc:                                    # noqa: BLE001
         _log("STREAMS", f"instance map unavailable ({type(exc).__name__}); "
-                        f"falling back to selector.PANEL")
-    import selector
-    p = list(getattr(selector, "PANEL", []) or [])
+                        f"falling back to config.UNIVERSE")
+    import config
+    p = list(getattr(config, "UNIVERSE", []) or [])
     if not p:
         raise RuntimeError(
-            "selector.PANEL is empty — discretionary selection is on, so there "
-            "is no fixed expected set and this mode cannot grade a stream")
+            "config.UNIVERSE is empty and the instance map named no box — there "
+            "is no expected set and this mode cannot grade a stream")
     return p
 
 

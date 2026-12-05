@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/brief_sigint.py  v1.2
+day_trader_pro/tools/brief_sigint.py  v1.3
+v1.3  2026-12-05  dtp r599 / WAKE.1 — the traded panel is config.UNIVERSE (selector.py is deleted; its PANEL was that list).
 v1.2  2026-11-08  dtp r532 / OTV4DEP.1 - THE ONE WEIGHTING RULE IS READ FROM OTV5. `load_composite` put
       ~/options-trader-v4/tests on sys.path for `brief_bias_join`, which existed only in the frozen tree. OTV5 r82
       ports that file byte-for-byte (tests/brief_bias_join.py v5.0), so the import now reads
@@ -89,10 +90,10 @@ DB = os.environ.get("SCREENER_DB", os.path.expanduser("~/market-brief/screener.d
 CONVICTION_FLOOR = 0.640
 FLOOR_SOURCE = "r336 · 2026-07-05..2026-09-10 · n=529 · POST-HOC, unconfirmed"
 
-# The panel actually traded (day_trader_pro/selector.py PANEL). A brief call on
+# The panel actually traded (day_trader_pro config.UNIVERSE; r599). A brief call on
 # a name we never trade is information, not an instruction — it is shown apart.
 try:
-    from selector import PANEL as _PANEL
+    from config import UNIVERSE as _PANEL
     PANEL = set(_PANEL)
 except Exception:                                               # noqa: BLE001
     PANEL = set()

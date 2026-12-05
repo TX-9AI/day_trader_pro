@@ -1,4 +1,9 @@
-# day_trader_pro/wake_and_bake.py — v1.11
+# day_trader_pro/wake_and_bake.py — v1.12
+# v1.12 (2026-12-05) — dtp r599 / WAKE.1 — the boxes are THE ROSTER, the morning wake's rule (the operator, 2026-12-04:
+#   "No floor. No discretionary. Every tagged instance wakes & trades."): instance_registry.discover() /
+#   fleet_members() with no list now answer the tagged fleet, else the LAST KNOWN tagged roster
+#   (data/last_tagged_fleet.json), else config.UNIVERSE (it fell straight back to UNIVERSE), printed when used. No code
+#   change here; _discover and the expected count read the same rule as orchestrator. Gate tests/check_wake_roster.py.
 # v1.11 (2026-11-14) — dtp r559 / B5.6 (the 11-14 Saturday brief section 5 item 6). stage_pyclear is DELETED: its
 #   docstring said "used by --shutdown-only", but that mode stopped clearing __pycache__ on 2026-07-18 (1edfc41, the
 #   EMERGENCY STOP: no pycache, no EOD) and nothing has called it since. PYCLEAR stays: RESTART_CMD runs it. The
@@ -244,7 +249,7 @@ def _exec(ip, cmd):
 
 
 def _discover(only):
-    mapping, _ = instance_registry.discover(only or None)   # r457: the instance map
+    mapping, _ = instance_registry.discover(only or None)   # r457 map; r599 roster: tag -> last known -> UNIVERSE
     return mapping
 
 

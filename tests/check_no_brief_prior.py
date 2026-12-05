@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_no_brief_prior.py  v1.0
+tests/check_no_brief_prior.py  v1.1
+v1.1  2026-12-05  dtp r599 / WAKE.1 — B4 INVERTED: the struck functions are DELETED, not kept. The operator, 2026-12-04:
+      "No floor. No discretionary. Every tagged instance wakes & trades." selector.py, _load_selection and
+      _push_brief_flags go (git history is the record r240 asked them to keep). B4 now pins that neither
+      name is defined or called in orchestrator.py and that selector.py does not exist. B1-B3 unchanged.
 v1.0  2026-09-26  dtp r431 / OPS.55 — THE MORNING PATH STOPS CARRYING A PRIOR
       NOTHING READS.
       Operator, 2026-09-25: *"the market brief never actually correlated with
@@ -79,10 +83,8 @@ def main():
     real_send = notify.send
     notify.send = lambda text, silent=False: sent.append(text)
 
-    pushed = []
-    real_push = getattr(orchestrator, "_push_brief_flags", None)
-    if real_push is not None:
-        orchestrator._push_brief_flags = lambda *a, **k: pushed.append(a)
+    # v1.1 (r599): the push function is deleted; B2 asks that it is absent rather than patching it.
+    pushed = ["_push_brief_flags"] if hasattr(orchestrator, "_push_brief_flags") else []
 
     config.set_mock(True)
     buf = io.StringIO()
@@ -101,8 +103,6 @@ def main():
         rc, err = 1, f"{type(exc).__name__}: {exc}"
     finally:
         notify.send = real_send
-        if real_push is not None:
-            orchestrator._push_brief_flags = real_push
         os.environ.pop("DTP_REPORT_JSON", None)
     out = buf.getvalue()
 
@@ -117,7 +117,7 @@ def main():
     # ── B2 — NO PRIOR IS DELIVERED TO ANY BOX ───────────────────────────
     ck("B2", not pushed,
        "no brief_flags pushed to any box"
-       if not pushed else f"_push_brief_flags still called {len(pushed)}x")
+       if not pushed else "orchestrator still defines _push_brief_flags")
 
     # ── B3 — THE WAKE STILL HAPPENS (declared regression guard) ─────────
     # Declared: this passed before the edit and is here to catch what the
@@ -126,7 +126,7 @@ def main():
        f"rc={rc}; wake list printed: {'Wake list' in out}"
        + (f" · {err}" if err else ""))
 
-    # ── B4 — THE STRUCK FUNCTIONS SURVIVE, UNREFERENCED (r240) ──────────
+    # ── B4 — v1.1 (r599): THE STRUCK FUNCTIONS ARE GONE ─────────────────
     src = open(os.path.join(ROOT, "orchestrator.py")).read()
     import ast
     tree = ast.parse(src)
@@ -134,9 +134,10 @@ def main():
     called = {n.func.id for n in ast.walk(tree)
               if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
     struck = {"_load_selection", "_push_brief_flags"}
-    ck("B4", struck <= defined and not (struck & called),
-       f"present={sorted(struck & defined)} still-called="
-       f"{sorted(struck & called) or 'none'} (must be defined, never called)")
+    sel_gone = not os.path.exists(os.path.join(ROOT, "selector.py"))
+    ck("B4", not (struck & defined) and not (struck & called) and sel_gone,
+       f"defined={sorted(struck & defined) or 'none'} called={sorted(struck & called) or 'none'} "
+       f"selector.py present={not sel_gone} (all must be gone, r599)")
 
     if _fails:
         print(f"\nRED — {len(_fails)} check(s) failed: {' '.join(_fails)}")

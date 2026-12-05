@@ -1,4 +1,11 @@
-# day_trader_pro/config.py — v0.2.0
+# day_trader_pro/config.py — v0.3.0
+# v0.3.0 (2026-12-05) — dtp r599 / WAKE.1. NO FLOOR, NO DISCRETIONARY. The operator, 2026-12-04: "No floor. No
+#   discretionary. Every tagged instance wakes & trades." (REC-20261204-5.) ALWAYS_ON (the SPX + QQQ floor a blind
+#   discovery woke), MAX_DISCRETIONARY and the selection model setting (MODEL / DTP_MODEL, MODEL_MAX_TOKENS /
+#   DTP_MODEL_MAX_TOKENS, ENV_ANTHROPIC_KEY, MOCK_LLM / DTP_MOCK_LLM; read only by selector.py) are DELETED with selector.py. The roster is the tag
+#   (FLEET_TAG_KEY / FLEET_TAG_VALUE); a blind discovery wakes the last known tagged roster
+#   (instance_registry.roster, data/last_tagged_fleet.json), and UNIVERSE is that roster's last resort and the
+#   morning brief's list. Pinned by tests/check_wake_roster.py.
 # v0.2.0 (2026-11-27) — r593 / FLEETCUT.1. UNIVERSE 15 -> 9: NVDA, AMD, META, CRM and AVGO RETIRED by the operator
 #   (2026-11-27: "I'm going to retire those instances now to devote their AWS footprint to the lightweight port. I
 #   see no further benefit to starting those boxes.") - the five boxes outside cash book C5; the operator terminates
@@ -7,7 +14,7 @@
 #   terminated box drops out with no list edit; this is the fallback and the report. NEW RETIRED_BOXES (box -> the
 #   ET day it was retired): the one declaration readers use to say RETIRED instead of reading a gone box as quiet.
 #   History is KEPT exactly as r455 kept MU/PLTR: all six stay in strategy_registry MAIN_BOXES / TEST_BOXES and join
-#   s3_sweep.ALWAYS_KEEP. MAX_DISCRETIONARY follows the panel (len(UNIVERSE) - len(ALWAYS_ON), was 13).
+#   s3_sweep.ALWAYS_KEEP.
 #   Pinned by tests/test_panel_mirror.py v1.4 (C1 the nine, C5/C6 history kept).
 # v0.1.9 (2026-11-08) — r535 / CONST.1. ONE WAREHOUSE BUCKET AND ONE ENGINE EPOCH. The bucket literal
 #   "vertigo-warehouse-tx9ai" was a default in eight dtp modules and the engine epoch "2026-09-01" in two;
@@ -49,8 +56,8 @@ the mock switches used for offline development.
 Design intent:
   - The control server auto-discovers instances by their tag "Name".
     You never hardcode instance IDs here; the registry resolves them.
-  - SPX and QQQ always trade. The panel supplies the rest (selector v0.3.1);
-    MAX_DISCRETIONARY bounds the model only if discretionary selection returns.
+  - The roster is the tag (FLEET_TAG_KEY=FLEET_TAG_VALUE): every tagged
+    instance wakes and trades (r599). No floor, no discretionary selection.
 
 v0.1.5 — 2026-08-20 — UNIVERSE pruned 29 -> 15 after the fleet resize. The 14
          terminated boxes were still being scanned, still being counted, and
@@ -100,16 +107,12 @@ ENGINE_EPOCH = os.environ.get("DTP_ENGINE_EPOCH", "2026-09-01")   # epoch 3 (r30
 #   · `fleet.py run --all` (devtools 14, and the feed-maintenance toggle at 58)
 #     would keep attempting boxes that are not there.
 #
-# ⚠️ THIS LIST MIRRORS `selector.py::PANEL` AND `market_brief_v1/config.py::
-# PANEL`. Three files, one fleet. Pinned by `tests/test_panel_mirror.py` rather
-# than by comment — when the panel changes, all three change in one commit.
+# ⚠️ THIS LIST MIRRORS `market_brief_v1/config.py::PANEL` (the brief's list). Pinned by
+# `tests/test_panel_mirror.py` rather than by comment.
 #
-# ⚠️ UNIVERSE IS NO LONGER WIDER THAN THE PANEL, and that is a real narrowing.
-# It used to be the SELECTABLE set from which 13 discretionary names were
-# chosen. Selection is now a hardcoded panel (selector v0.3.1), so the two
-# collapsed into one thing. Restoring discretionary selection means restoring
-# a wider universe here AND provisioning the boxes to go with it — the list is
-# not a preference, it is an inventory.
+# r599: UNIVERSE never narrows the wake. It is the morning brief's list and the wake's LAST RESORT - used only when
+# fleet discovery fails or returns nothing AND no last known tagged roster has been saved
+# (instance_registry.roster). A tagged box outside it wakes and trades (named, so this list can follow the tags).
 UNIVERSE = [
     "SPX", "QQQ", "GOOGL", "AMZN",
     "TSLA", "NFLX", "UNH", "CVX",
@@ -153,38 +156,6 @@ FLEET_TAG_KEY = os.environ.get("DTP_FLEET_TAG_KEY", "Project")
 FLEET_TAG_VALUE = os.environ.get("DTP_FLEET_TAG_VALUE", "day_trader")
 
 # --------------------------------------------------------------------------
-# Selection policy
-# --------------------------------------------------------------------------
-# 🔴 r423 — NEITHER OF THESE DECIDES WHAT WAKES ANY MORE. The wake is
-# discovered by FLEET_TAG_KEY/VALUE above. They survive for two narrower jobs:
-# ALWAYS_ON is the FLOOR if the tag query returns nothing (a fleet that cannot
-# be discovered must still trade SPX and QQQ rather than nothing at all), and
-# MAX_DISCRETIONARY still bounds the selector if discretionary selection is
-# ever restored.
-# ⚠️ AND THE OLD ARITHMETIC WAS A FICTION THAT SURVIVED BECAUSE NOBODY
-# MULTIPLIED IT OUT: with UNIVERSE at 15 and ALWAYS_ON at 2, the model was
-# asked to choose MAX_DISCRETIONARY=13 names from a pool of exactly 13. It
-# could not return anything else. The operator: *"it's not 2 baseline and 13
-# discretionary any more. There's no discretionary. It's just the 15."*
-ALWAYS_ON = ["SPX", "QQQ"]
-MAX_DISCRETIONARY = len(UNIVERSE) - len(ALWAYS_ON)   # r593: 7 (was 13 at 15); follows the panel
-
-# --------------------------------------------------------------------------
-# Anthropic model used for the selection call
-# --------------------------------------------------------------------------
-# Publicly available strings: claude-opus-4-8, claude-sonnet-5,
-# claude-haiku-4-5-20251001. Sonnet-5 is a good balance for reasoning over the
-# brief; bump to opus-4-8 if you want maximum reasoning at higher cost.
-MODEL = os.environ.get("DTP_MODEL", "claude-sonnet-5")
-# 2026-07-30 — raised 1500 -> 4000. The model is asked for MAX_DISCRETIONARY (13)
-# symbols EACH with a rationale string and a confidence, and 1500 truncated the
-# reply mid-string ("Unterminated string ... char 417"), which dropped selection
-# into the backfill path. Scales with the cohort so this cannot silently re-tighten
-# if MAX_DISCRETIONARY grows again; still env-overridable.
-MODEL_MAX_TOKENS = int(os.environ.get(
-    "DTP_MODEL_MAX_TOKENS", str(max(1500, 300 * MAX_DISCRETIONARY))))
-
-# --------------------------------------------------------------------------
 # Paths
 # --------------------------------------------------------------------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -216,29 +187,26 @@ START_POLL_INTERVAL = 10
 # --------------------------------------------------------------------------
 # Environment variable NAMES for secrets (values never stored here)
 # --------------------------------------------------------------------------
-ENV_ANTHROPIC_KEY = "ANTHROPIC_API_KEY"
 ENV_TELEGRAM_TOKEN = "DTP_TELEGRAM_TOKEN"
 ENV_TELEGRAM_CHAT = "DTP_TELEGRAM_CHAT_ID"
 
 # --------------------------------------------------------------------------
 # Mock switches  (offline development / devtools spool-up)
 # --------------------------------------------------------------------------
-# MOCK_MODE flips all three sub-mocks on. Individual overrides let you, e.g.,
-# use the REAL Anthropic API while faking EC2. Any value that isn't "1"/"true"
-# is treated as off.
+# MOCK_MODE flips both sub-mocks on (r599: the selection model's MOCK_LLM went
+# with selector.py). Any value that isn't "1"/"true" is treated as off.
 def _flag(name, default="0"):
     return os.environ.get(name, default).strip().lower() in ("1", "true", "yes")
 
 MOCK_MODE = _flag("DTP_MOCK", "0")
 MOCK_AWS = MOCK_MODE or _flag("DTP_MOCK_AWS", "0")
-MOCK_LLM = MOCK_MODE or _flag("DTP_MOCK_LLM", "0")
 MOCK_TELEGRAM = MOCK_MODE or _flag("DTP_MOCK_TELEGRAM", "0")
 
 
 def set_mock(on: bool = True):
     """Force all mocks on/off at runtime (used by devtools / CLI --mock)."""
-    global MOCK_MODE, MOCK_AWS, MOCK_LLM, MOCK_TELEGRAM
-    MOCK_MODE = MOCK_AWS = MOCK_LLM = MOCK_TELEGRAM = bool(on)
+    global MOCK_MODE, MOCK_AWS, MOCK_TELEGRAM
+    MOCK_MODE = MOCK_AWS = MOCK_TELEGRAM = bool(on)
 
 # --------------------------------------------------------------------------
 # SSH pull settings  (control server reads each bot's pnl_today.json)

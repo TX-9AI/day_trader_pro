@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/test_panel_mirror.py — v1.4
+day_trader_pro/tests/test_panel_mirror.py — v1.5
 
+v1.5  2026-12-05  r599 / WAKE.1 — selector.py, config.ALWAYS_ON and MAX_DISCRETIONARY are deleted (the operator,
+      2026-12-04: "No floor. No discretionary. Every tagged instance wakes & trades."). C1 drops the
+      UNIVERSE == selector.PANEL row (the module is gone; s3_sweep.PANEL is UNIVERSE, pinned there); C2 now
+      pins that the floor and the discretionary bound are GONE from config. C3-C7 unchanged.
 v1.4  2026-11-27  r593 / FLEETCUT.1 — 15 -> 9. NVDA, AMD, META, CRM and AVGO retired by the
       operator 2026-11-27 ("I see no further benefit to starting those boxes"; he
       terminates the instances) and AAL dropped (no box in the instance map). All six
@@ -67,7 +71,6 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config          # noqa: E402
-import selector        # noqa: E402
 
 # Terminated 2026-08-20. Not "deprioritised" — the instances are gone from EC2.
 TERMINATED = ["AAPL", "COST", "DIA", "GLD", "GS", "IWM", "JPM", "LLY",
@@ -93,7 +96,8 @@ def main() -> int:
     print("=" * 68)
 
     uni = list(config.UNIVERSE)
-    panel = list(selector.PANEL)
+    import s3_sweep as _sw
+    panel = sorted(_sw.PANEL)
 
     # ── C1/C2 the mirror ─────────────────────────────────────────────────
     # v1.2 — 15: MU and PLTR retired 2026-09-29.
@@ -104,20 +108,15 @@ def main() -> int:
           f"UNIVERSE has {len(uni)} names, expected 9")
     check("C1 UNIVERSE is the nine", sorted(uni) == sorted(NINE) and len(set(uni)) == len(uni),
           f"UNIVERSE={sorted(uni)} expected {sorted(NINE)}")
-    check("C1 UNIVERSE == selector.PANEL", set(uni) == set(panel),
+    check("C1 UNIVERSE == s3_sweep.PANEL", set(uni) == set(panel),
           f"only in UNIVERSE={sorted(set(uni) - set(panel))} "
           f"only in PANEL={sorted(set(panel) - set(uni))}")
     ghosts = sorted(set(TERMINATED) & set(uni))
     check("C1 no terminated box in UNIVERSE", not ghosts, f"still listed: {ghosts}")
-    check("C2 ALWAYS_ON is inside the universe",
-          set(config.ALWAYS_ON) <= set(uni),
-          f"ALWAYS_ON names missing from UNIVERSE: "
-          f"{sorted(set(config.ALWAYS_ON) - set(uni))}")
-    # MAX_DISCRETIONARY + ALWAYS_ON must still describe a reachable fleet, or a
-    # restored discretionary selector would ask for more boxes than exist.
-    check("C2 ALWAYS_ON + MAX_DISCRETIONARY does not exceed the fleet",
-          len(config.ALWAYS_ON) + config.MAX_DISCRETIONARY <= len(uni),
-          f"{len(config.ALWAYS_ON)} + {config.MAX_DISCRETIONARY} > {len(uni)}")
+    # v1.5 (r599) — no floor and no discretionary bound: the tag is the roster.
+    left = [n for n in ("ALWAYS_ON", "MAX_DISCRETIONARY", "MODEL", "MODEL_MAX_TOKENS") if hasattr(config, n)]
+    check("C2 config carries no wake floor and no discretionary bound", not left,
+          f"still defined: {left}")
 
     # ── C3/C4 the sat-out wake, driven for real ──────────────────────────
     import eod_backfill
@@ -178,7 +177,7 @@ def main() -> int:
     rb = dict(getattr(config, "RETIRED_BOXES", {}) or {})
     undeclared = sorted(set(RETIRED_KEPT) - set(rb))
     check("C7 config.RETIRED_BOXES names every retired box", not undeclared, f"undeclared: {undeclared}")
-    listed = sorted(set(rb) & (set(uni) | set(panel) | set(config.ALWAYS_ON)))
+    listed = sorted(set(rb) & (set(uni) | set(panel)))
     check("C7 no retired box is listed live", not listed, f"retired but listed: {listed}")
     check("C7 the 2026-11-27 retirements are dated", all(rb.get(s) == "2026-11-27" for s in
           ("NVDA", "AMD", "META", "CRM", "AVGO")), f"{rb}")
