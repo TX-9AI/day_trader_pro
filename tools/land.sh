@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
-# day_trader_pro/tools/land.sh — v1.20
+# day_trader_pro/tools/land.sh — v1.21
+# v1.21 (2026-11-28) — dtp r594 / LAND.14 (mirrors OTV5 land.sh v5.6, r169). STAGING IS REMOVED ONLY WHEN IT IS A STAGING DIRECTORY, THE LANDER REFUSES TO RUN FROM INSIDE A CHECKOUT, AND GIT'S
+#   LOCAL ENVIRONMENT IS CLEARED (CTL-0004, the operator's yes 2026-11-28). Measured in a sandbox (CTL-0004 harness): run
+#   from a checkout the re-exec set STAGE=/tmp and, with a /tmp/<half>/land.spec present, the success path ran
+#   `rm -rf /tmp`; an archive extracted straight into /tmp or into $HOME removed /tmp or $HOME the same way; an inherited
+#   GIT_INDEX_FILE (a git hook exports it) committed and PUSHED a tree holding only the payload and the ledger. Now
+#   (1) the dead re-exec and its fixed shared path /tmp/.land_running.sh are gone, and a STAGE inside a git work tree is
+#   REFUSED ("run the archive's root land.sh via dtp tools/deploy.sh"); (LAND_STAGE is already honoured since v1.17) (3) the final cleanup removes STAGE only
+#   when _stage_removable says it is one: realpath non-empty and none of /, /tmp, $TMPDIR, $HOME, /home; strictly under
+#   /tmp or $TMPDIR; not inside a git work tree; every top-level entry land.sh or a directory carrying land.spec - else
+#   "staging left at X" and the land still exits 0 (it has pushed); (4) `unset $(git rev-parse --local-env-vars)` at the
+#   top (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY, GIT_COMMON_DIR ...; auth variables such as
+#   GIT_SSH_COMMAND / GIT_ASKPASS are not in git's list and are kept). The deploy.sh path (/tmp/land.XXXXXX, the archive's
+#   root lander) behaves exactly as before. Gate tests/check_land_sh.py v1.16 RX1-RX10.
 # v1.20 (2026-11-14) — dtp r560 / LAND.11. A CHECK CAN NO LONGER EAT THE CHECKS LISTED AFTER IT, AND A COUNT THAT
 #   DOES NOT MATCH REFUSES THE LAND. At v1.19 the CHECK loop read the spec's CHECK lines on stdin and every CHECK
 #   inherited that stdin, so a CHECK that reads stdin swallowed the remaining lines and the loop ended early with no
@@ -445,6 +458,9 @@ fi
 # ⚠️ THE DEFAULT IS STILL THIS SCRIPT'S OWN DIRECTORY, so a lander that DID
 # travel in the tarball behaves exactly as before and §15's property — a
 # delivery improving the lander is exercised by the improved copy — is intact.
+# ── LAND.14 — git's local environment is cleared (a hook / rebase --exec / alias exports GIT_DIR, GIT_INDEX_FILE ...;
+# an inherited GIT_INDEX_FILE committed a tree holding only the payload). git's own list; auth variables are kept.
+unset $(git rev-parse --local-env-vars 2>/dev/null) 2>/dev/null || true
 STAGE="${LAND_STAGE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 # v1.1 — NAMED, NOT GUESSED. deploy.sh exports the file it actually extracted.
 # Falling back to a glob is kept for a hand-run, but an ambiguous glob resolves
@@ -461,12 +477,13 @@ LANDED=""
 declare -A PRE_SHA=()      # v1.2 — repo -> sha before this run touched it
 declare -a COMMITTED=()    # v1.2 — repos this run committed to, in order
 
-# ── re-exec from a private copy if we are running from inside a repo ───────
-# A dtp delivery that ships a new tools/land.sh would otherwise overwrite this
-# file while bash is still reading it.
-if [ "${LAND_REEXEC:-}" != "1" ] && [ -d "$STAGE/../.git" ]; then
-  cp "${BASH_SOURCE[0]}" /tmp/.land_running.sh 2>/dev/null || true
-  LAND_REEXEC=1 exec bash /tmp/.land_running.sh "$@"
+# ── LAND.14 — NEVER FROM INSIDE A CHECKOUT (the re-exec that served it is deleted) ─────────────────────────────
+# Every real land runs the archive's ROOT land.sh from deploy.sh's /tmp/land.XXXXXX. Run from a repo it updates, the old
+# re-exec made STAGE=/tmp, and the success path then removed /tmp (CTL-0004, scenario C). Refused, before anything runs.
+if git -C "$STAGE" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "  🔴 REFUSED: the staging directory $STAGE is inside a git checkout."
+  echo "     Run the archive's root land.sh via dtp tools/deploy.sh:  bash /home/ubuntu/day_trader_pro/tools/deploy.sh"
+  exit 1
 fi
 
 # ⚠️ A FAILED GATE DOES NOT LEAVE A CLEAN WORKING TREE, and §35 already
@@ -987,12 +1004,41 @@ done
 
 echo
 # ── delivery scaffolding cleans itself up (§27) ────────────────────────────
-rm -rf "$STAGE" /tmp/.land_running.sh
+# ── LAND.14 — the staging directory is removed only when it IS one ─────────────────────────────────────────────
+# realpath non-empty and none of / /tmp $TMPDIR $HOME /home; strictly under /tmp or $TMPDIR; not inside a git work
+# tree; every top-level entry land.sh or a directory carrying land.spec (an extracted archive). Else it is left, named.
+_stage_removable() {
+  local rp h t root under=0 n=0 e
+  rp="$(realpath -e -- "$1" 2>/dev/null)" || return 1
+  [ -n "$rp" ] && [ -d "$rp" ] && [ ! -L "$1" ] || return 1
+  h="$(realpath -m -- "${HOME:-/}" 2>/dev/null)"; t="$(realpath -m -- "${TMPDIR:-/tmp}" 2>/dev/null)"
+  case "$rp" in / | /tmp | /home | "$h" | "$t") return 1 ;; esac
+  for root in /tmp "$t"; do
+    [ -n "$root" ] && [ "$root" != / ] || continue
+    case "$rp" in "$root"/?*) under=1 ;; esac
+  done
+  [ "$under" = 1 ] || return 1
+  git -C "$rp" rev-parse --is-inside-work-tree >/dev/null 2>&1 && return 1
+  while IFS= read -r -d '' e; do
+    n=$((n+1))
+    if [ "${e##*/}" = land.sh ]; then [ -f "$e" ] && [ ! -L "$e" ] || return 1
+    else [ -d "$e" ] && [ ! -L "$e" ] && [ -f "$e/land.spec" ] || return 1; fi
+  done < <(find "$rp" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+  [ "$n" -gt 0 ]
+}
+_STAGE_SAID="staging removed"
+if _stage_removable "$STAGE"; then
+  rm -rf -- "$STAGE"
+else
+  _STAGE_SAID="staging LEFT at $STAGE"
+  echo "  ⚠️ staging left at $STAGE — not a staging directory (strictly under /tmp or \$TMPDIR, outside any checkout,"
+  echo "     holding only land.sh and <half>/land.spec dirs); the land is complete, remove it by hand if it is one"
+fi
 if [ -n "$ARCHIVE" ]; then
   rm -f "$ARCHIVE"
-  echo "ALL LANDED:$LANDED — archive and staging removed."
+  if [ "$_STAGE_SAID" = "staging removed" ]; then echo "ALL LANDED:$LANDED — archive and staging removed."; else echo "ALL LANDED:$LANDED — archive removed; $_STAGE_SAID."; fi
 else
-  echo "ALL LANDED:$LANDED — staging removed."
+  echo "ALL LANDED:$LANDED — $_STAGE_SAID."
   echo "⚠️ ${AMBIGUOUS:-0} tarball(s) matched in \$HOME and none was named, so"
   echo "   NOTHING was deleted. Remove the one you landed by hand."
 fi

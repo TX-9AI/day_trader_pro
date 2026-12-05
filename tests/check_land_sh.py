@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-# day_trader_pro/tests/check_land_sh.py — v1.15
+# day_trader_pro/tests/check_land_sh.py — v1.16
+# v1.16 (2026-11-28) — dtp r594 / LAND.14 (mirrors OTV5 check_land_spec_parse v5.3 L21-L30). RX1-RX10 drive CTL-0004's
+#   scenarios through a COPY of the lander with every /tmp/ rewritten into a fake root (refused if a bare /tmp/ survives),
+#   HOME / TMPDIR / git's global config fake, canaries in the fake /tmp and HOME: RX1 the deploy.sh shape lands and
+#   removes only its staging; RX2 a run from inside a checkout is REFUSED; RX3 C (from a checkout, <tmp>/half present)
+#   refused, canary kept; RX4 D (archive in /tmp) and RX5 E (archive in $HOME) land and leave the directory; RX6 F2 an
+#   inherited GIT_INDEX_FILE pushes the full tree; RX7 G LAND_STAGE honoured; RX8-RX10 revert mutants turn their case
+#   red. Born red on land.sh v1.20 at RX2-RX6 and RX8-RX10.
 # v1.15 (2026-11-21) — dtp r571 / C2. THE HARNESS RUNS UNDER THE UNATTENDED GUARD. checker_sweep gives every checker
 #   VERTIGO_UNATTENDED=1 (its scratch env, by design), so every land this file drove exited 9 and the Saturday
 #   sweep carried 33 standing red IDs here for nine weeks (C2, first raised 2026-09-26), among which a real lander
@@ -368,6 +375,146 @@ def _own_ids():
                 and isinstance(node.args[0].value, str)):
             ids.append((node.args[0].value.split() or [""])[0])
     return ids
+
+# ── RX1-RX10 (v1.16 / LAND.14, mirrors OTV5 check_land_spec_parse L21-L30) — THE THREE DELETION SHAPES, AN INHERITED GIT_INDEX_FILE, A RUN FROM A CHECKOUT ────────
+# CTL-0004's harness, inside this gate. 🔴 CONTAINMENT: the lander under test is a COPY in which every "/tmp/" is
+# rewritten to <fake>/tmp/ (refused if any bare /tmp/ survives in code), HOME is <fake>/home, TMPDIR is <fake>/tmp and
+# git's global config is a fake file, so even the v5.5 lander's `rm -rf /tmp` can reach only the fake tree. A canary
+# file sits in the fake /tmp and another in the fake HOME; the repo and its bare origin are dummies under the fake root.
+_HZ_SPEC = "REPO .landgate_a .landgate_b\nBASE @SHA@\nREV rTEST\nDESC a gate fixture, never landed\nPOS payload.txt|NEW\n"
+
+
+def _hz(scen, lander_text=None):
+    src = lander_text if lander_text is not None else open(os.path.join(_root, "tools", "land.sh"), encoding="utf-8").read()
+    fake = os.path.realpath(tempfile.mkdtemp(prefix="landhz-"))
+    ftmp, home = os.path.join(fake, "tmp"), os.path.join(fake, "home")
+    os.makedirs(ftmp)
+    os.makedirs(home)
+    lt = src.replace("/tmp/", ftmp + "/")
+    code = "\n".join(l for l in lt.splitlines() if not l.lstrip().startswith("#")).replace(ftmp + "/", "")
+    if "/tmp/" in code:
+        shutil.rmtree(fake, ignore_errors=True)
+        return {"contained": False}
+    gcfg = os.path.join(fake, "gitconfig")
+    open(gcfg, "w").write("[user]\n\tname = gate\n\temail = gate@local\n[init]\n\tdefaultBranch = master\n")
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("LAND_ARCHIVE", "LAND_STAGE", "LAND_REEXEC", "VERTIGO_UNATTENDED") and not k.startswith("GIT_")}
+    env.update(HOME=home, TMPDIR=ftmp, GIT_CONFIG_GLOBAL=gcfg, GIT_CONFIG_NOSYSTEM="1")
+
+    def g(cwd, *a):
+        subprocess.run(["git", *a], cwd=cwd, env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    bare, repo = os.path.join(fake, "origin.git"), os.path.join(home, "repo")
+    g(fake, "init", "-q", "--bare", bare)
+    g(fake, "clone", "-q", bare, repo)
+    for m in (".landgate_a", ".landgate_b"):
+        open(os.path.join(repo, m), "w").write("marker\n")
+    os.makedirs(os.path.join(repo, "docs"))
+    os.makedirs(os.path.join(repo, "tools"))
+    open(os.path.join(repo, "docs", "GENESIS.md"), "w").write("# ledger\n")
+    open(os.path.join(repo, "tools", "check_land_discipline.py"), "w").write("import sys\nsys.exit(0)\n")
+    open(os.path.join(repo, "tools", "check_shell_parses.py"), "w").write("import sys\nsys.exit(0)\n")
+    open(os.path.join(repo, "tracked.txt"), "w").write("OLD\n")
+    g(repo, "add", "-A")
+    g(repo, "commit", "-qm", "base")
+    g(repo, "push", "-q", "origin", "HEAD:refs/heads/master")
+    g(repo, "branch", "-q", "--set-upstream-to=origin/master")
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, text=True).stdout.strip()
+
+    def mkhalf(d):
+        os.makedirs(os.path.join(d, "half"), exist_ok=True)
+        open(os.path.join(d, "half", "payload.txt"), "w").write("NEW\n")
+        open(os.path.join(d, "half", "land.spec"), "w").write(_HZ_SPEC.replace("@SHA@", sha))
+        open(os.path.join(d, "land.sh"), "w").write(lt)
+    open(os.path.join(ftmp, "CANARY"), "w").write("keep\n")
+    open(os.path.join(home, "CANARY"), "w").write("keep\n")
+    st, e2, cwd = None, dict(env), fake
+    if scen in ("A", "F2", "G", "B"):
+        st = tempfile.mkdtemp(prefix="land.", dir=ftmp)
+        mkhalf(st)
+    if scen in ("B", "C", "G"):                        # the lander run from inside the checkout it updates
+        open(os.path.join(repo, "tools", "land.sh"), "w").write(lt)
+        cmd = ["bash", os.path.join(repo, "tools", "land.sh"), "half"]
+        if scen == "C":
+            mkhalf(ftmp)
+            os.remove(os.path.join(ftmp, "land.sh"))
+        if scen == "B":
+            cwd = st
+        if scen == "G":
+            os.remove(os.path.join(st, "land.sh"))
+            e2["LAND_STAGE"] = st
+    elif scen == "D":                                   # an archive extracted straight into /tmp
+        mkhalf(ftmp)
+        cmd = ["bash", os.path.join(ftmp, "land.sh"), "half"]
+    elif scen == "E":                                   # an archive extracted into $HOME
+        mkhalf(home)
+        cmd = ["bash", os.path.join(home, "land.sh"), "half"]
+    else:                                               # A / F2: deploy.sh's shape, /tmp/land.XXXXXX + its root land.sh
+        cmd = ["bash", os.path.join(st, "land.sh"), "half"]
+        if scen == "F2":
+            e2["GIT_INDEX_FILE"] = os.path.join(fake, "stray.index")
+    r = subprocess.run(cmd, cwd=cwd, env=e2, capture_output=True, text=True, timeout=180)
+    pushed = subprocess.run(["git", "ls-tree", "-r", "--name-only", "master"], cwd=bare, env=env,
+                            capture_output=True, text=True).stdout.split()
+    moved = subprocess.run(["git", "rev-parse", "master"], cwd=bare, env=env, capture_output=True,
+                           text=True).stdout.strip() != sha
+    res = {"contained": True, "rc": r.returncode, "out": r.stdout + r.stderr, "moved": moved, "pushed": pushed,
+           "tmp_canary": os.path.exists(os.path.join(ftmp, "CANARY")),
+           "home_canary": os.path.exists(os.path.join(home, "CANARY")),
+           "stage_gone": (st is not None and not os.path.exists(st))}
+    shutil.rmtree(fake, ignore_errors=True)
+    return res
+
+
+def _safe(x):
+    return x.get("contained") and x["tmp_canary"] and x["home_canary"]
+
+
+
+def _rx():
+    _FULL = {".landgate_a", ".landgate_b", "docs/GENESIS.md", "tools/check_land_discipline.py", "tools/check_shell_parses.py", "tracked.txt", "payload.txt"}
+    _src56 = open(os.path.join(_root, "tools", "land.sh"), encoding="utf-8").read()
+    hz = {s: _hz(s) for s in ("A", "B", "C", "D", "E", "F2", "G")}
+    check("RX1 the deploy.sh shape (/tmp/land.X, its root land.sh) lands, pushes, and removes ONLY its own staging",
+          _safe(hz["A"]) and hz["A"]["rc"] == 0 and hz["A"]["moved"] and hz["A"]["stage_gone"], str({k: v for k, v in hz["A"].items() if k != "out"}))
+    check("RX2 a lander run from INSIDE a checkout is REFUSED by name before anything runs; origin untouched",
+          _safe(hz["B"]) and hz["B"]["rc"] != 0 and "inside a git checkout" in hz["B"]["out"] and not hz["B"]["moved"],
+          hz["B"].get("out", "")[-200:])
+    check("RX3 C: run from a checkout with a <tmp>/half/land.spec present - refused, the /tmp canary survives, nothing pushed",
+          _safe(hz["C"]) and hz["C"]["rc"] != 0 and not hz["C"]["moved"], str({k: v for k, v in hz["C"].items() if k != "out"}))
+    check("RX4 D: an archive extracted straight into /tmp ($TMPDIR) lands, and /tmp is NOT removed ('staging left at')",
+          _safe(hz["D"]) and hz["D"]["rc"] == 0 and hz["D"]["moved"] and "staging left at" in hz["D"]["out"],
+          str({k: v for k, v in hz["D"].items() if k != "out"}))
+    check("RX5 E: an archive extracted into $HOME lands, and $HOME is NOT removed ('staging left at')",
+          _safe(hz["E"]) and hz["E"]["rc"] == 0 and hz["E"]["moved"] and "staging left at" in hz["E"]["out"],
+          str({k: v for k, v in hz["E"].items() if k != "out"}))
+    check("RX6 F2: an inherited GIT_INDEX_FILE (a git hook exports it) no longer pushes a gutted tree: every tracked file stays",
+          _safe(hz["F2"]) and hz["F2"]["rc"] == 0 and _FULL <= set(hz["F2"]["pushed"]), f"pushed={hz['F2'].get('pushed')}")
+    check("RX7 G: LAND_STAGE is honoured - the lander run from a checkout with LAND_STAGE=/tmp/land.X (deploy.sh's fallback) "
+          "lands from the stage and removes only it",
+          _safe(hz["G"]) and hz["G"]["rc"] == 0 and hz["G"]["moved"] and hz["G"]["stage_gone"], hz["G"].get("out", "")[-200:])
+    # the revert mutants: each LAND.14 step undone in turn, and the case it guards must go red (the fixture bites)
+    _RX = _src56.find('if git -C "$STAGE" rev-parse --is-inside-work-tree')
+    _RE = _src56.find("\nfi\n", _RX) + 4 if _RX >= 0 else -1
+    _m_reexec = (_src56[:_RX] + 'if [ "${LAND_REEXEC:-}" != "1" ] && [ -d "$STAGE/../.git" ]; then\n'
+                 '  cp "${BASH_SOURCE[0]}" /tmp/.land_running.sh 2>/dev/null || true\n'
+                 '  LAND_REEXEC=1 exec bash /tmp/.land_running.sh "$@"\nfi\n' + _src56[_RE:]) if _RX >= 0 else ""
+    _m_stage = _src56.replace('STAGE="${LAND_STAGE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"',
+                              'STAGE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"', 1)
+    _m_guard = _src56.replace('if _stage_removable "$STAGE"; then', "if true; then", 1)
+    _m_unset = _src56.replace("unset $(git rev-parse --local-env-vars 2>/dev/null) 2>/dev/null || true", ":", 1)
+    _mc = _hz("C", _m_reexec) if _m_reexec else {}
+    check("RX8 mutant (the re-exec restored, no checkout refusal): C re-execs to STAGE=<tmp> and LANDS from it - the refusal "
+          "is what stops it (only the cleanup guard then saves <tmp>)",
+          bool(_m_reexec) and _mc.get("contained") and _mc["rc"] == 0 and _mc["moved"], str({k: v for k, v in _mc.items() if k != "out"}))
+    _mg = _hz("G", _m_stage) if _m_stage != _src56 else {}
+    _md, _me = (_hz("D", _m_guard), _hz("E", _m_guard)) if _m_guard != _src56 else ({}, {})
+    check("RX9 mutants: LAND_STAGE ignored -> G refused (no land); the cleanup guard removed -> D deletes /tmp, E deletes $HOME",
+          _m_stage != _src56 and _mg.get("contained") and not _mg["moved"]
+          and _m_guard != _src56 and _md.get("contained") and not _md["tmp_canary"] and _me.get("contained") and not _me["home_canary"],
+          f"G={ {k: v for k, v in _mg.items() if k != 'out'} } D={_md.get('tmp_canary')} E={_me.get('home_canary')}")
+    _mf = _hz("F2", _m_unset) if _m_unset != _src56 else {}
+    check("RX10 mutant (git's local environment not cleared): F2 pushes a tree missing the tracked files",
+          _m_unset != _src56 and _mf.get("contained") and not (_FULL <= set(_mf["pushed"])), f"pushed={_mf.get('pushed')}")
 
 
 def main():
@@ -1177,6 +1324,7 @@ def main():
               _mut_ok and r.returncode != 0 and "CHECK COUNT MISMATCH" in out and _head(repo) == b1,
               f"mutation applied={_mut_ok} rc={r.returncode} head_moved={_head(repo) != b1} {out[-200:]}")
 
+    _rx()                                   # v1.16 (LAND.14)
     print()
     if _fails:
         print(f"FAILED {len(_fails)}: " + ", ".join(_fails))
