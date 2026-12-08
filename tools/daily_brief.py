@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/daily_brief.py  v1.10  -  the post-trading-day brief (PDF) for any session.
+day_trader_pro/tools/daily_brief.py  v1.11  -  the post-trading-day brief (PDF) for any session.
+v1.11 2026-12-08  dtp r604 / BRIEF.13 (REC-20261208-1) — EVERY FLEET SYMBOL GETS ITS CHART EVERY DAY, AND EVERY SYMBOL THAT
+      DID NOT TRADE SAYS WHY. The operator, 2026-12-08: show the 5-minute chart for every fleet symbol every day "even when
+      nothing traded, so I can judge whether we should have taken a trade", with a short plain-English "why no trade".
+      The roster is the tag's (instance_registry.load_last_fleet: the last tagged fleet the 09:15 wake discovered; read
+      only, no AWS call, nothing written), else the day's journal manifest; a traded symbol outside it is always kept.
+      compute() carries "roster" and "untraded" and loads bars for every roster symbol; "order" (the traded symbols) and
+      every total are unchanged. Section 1: the traded symbols first, exactly as v1.10 (chart, trade table, synopsis),
+      then one block per untraded symbol: its chart (no trade markers; the active setups' entry windows shaded; grey
+      marks at the ORB break, a gate block, a fire, a PARK skip, from the journal), its tape line and "Why no trade" from
+      tools/no_trade_why.py v1.0 (the box's full-day journal copied at the close, the nightly review's refusals file,
+      the 1m bars): which gate blocked a qualifying plan with its time, direction and stated reason, or "no qualifying
+      plan" and which condition failed; NOT DETERMINED with the reason when the journal is missing. Runaway is explained
+      on every symbol, PARK only on an index box (OTV5 config.PARK_INDEXES; the operator, 2026-12-08: on an equity box
+      PARK not running is moot). Page one's symbol
+      table lists the untraded symbols too (0 trades, their tape). --facts adds "roster" and "no_trade" {sym: lines}.
 v1.10 2026-12-04  dtp r601 / SCORE.1 — THE SCOREBOARD LEADS PAGE ONE. The operator, 2026-12-04: "we need a higher win
       rate, better entries & less giveback" and "Yes" to a daily scoreboard. Under the title line, before the analyst's
       headline: tools/scoreboard.py's three tables (scoreboard_block): per strategy, today + since 2026-12-07 + the
@@ -146,6 +161,7 @@ sys.path.append(DTP_ROOT)
 import market_calendar                 # noqa: E402  (dtp: the 13:00 close of a half day)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import review_kit as RK                # noqa: E402  (v1.4: split, the one as-cash rule; read_breaker)
+import no_trade_why as NTW             # noqa: E402  (v1.11: why an untraded symbol booked nothing; stdlib only)
 
 import matplotlib                      # noqa: E402
 matplotlib.use("Agg")
@@ -400,7 +416,9 @@ def resample(bars, minutes=5):
 CHART_H = 4.0   # inches: price panel over a volume panel (the operator, 2026-11-21: volume bars under every chart)
 
 # ── chart ─────────────────────────────────────────────────────────────────────────────────────────
-def chart(sym, bars, trades, day, minutes=5, vol_src=None):
+def chart(sym, bars, trades, day, minutes=5, vol_src=None, marks=None, windows=None):
+    """v1.11: `marks` [(et_time, label)] and `windows` (ENTRY_WINDOWS labels to shade) serve an untraded symbol's chart;
+    a traded symbol passes neither and draws exactly as v1.10."""
     fig, (ax, axv) = plt.subplots(2, 1, figsize=(7.4, CHART_H), dpi=200, sharex=True,
                                   gridspec_kw={"height_ratios": [3.2, 1], "hspace": 0.04})
     b5 = resample(bars, minutes)
@@ -427,7 +445,7 @@ def chart(sym, bars, trades, day, minutes=5, vol_src=None):
     d0 = dt.datetime.fromisoformat(day).replace(tzinfo=ET)
     used = set()
     for a, b, lab in ENTRY_WINDOWS:
-        if not any(SHORT.get(r.get("strategy"), "") in lab for r in trades):
+        if not any(SHORT.get(r.get("strategy"), "") in lab for r in trades) and lab not in (windows or ()):
             continue
         ta = d0.replace(hour=int(a[:2]), minute=int(a[3:]))
         tb = d0.replace(hour=int(b[:2]), minute=int(b[3:]))
@@ -466,6 +484,16 @@ def chart(sym, bars, trades, day, minutes=5, vol_src=None):
                     fontsize=6.8, color=INK, ha="center", va="bottom" if up else "top",
                     arrowprops=dict(arrowstyle="-", color=MUTED, linewidth=0.5), zorder=7,
                     bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.85))
+    for j, (mt, mlab) in enumerate((marks or [])[:6]):                 # v1.11: the journal's decisions, grey
+        mb = bar_at(bars, mt)
+        if mb is None:
+            continue
+        xm = mdates.date2num(mt)
+        ax.scatter([xm], [mb[4]], marker="D", s=22, color=MUTED, edgecolor="white", linewidth=0.7, zorder=6)
+        ax.annotate(mlab, xy=(xm, mb[4]), xytext=(xm, hi + span * (0.30 - 0.07 * (j % 4))), fontsize=6.0,
+                    color=INK2, ha="center", va="bottom", zorder=7,
+                    arrowprops=dict(arrowstyle="-", color=GRID, linewidth=0.5),
+                    bbox=dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.85))
     ax.set_ylim(lo - span * 0.36, hi + span * 0.36)
     ch = 13 if market_calendar.is_half_day(d0.date()) else 16
     ax.set_xlim(mdates.date2num(d0.replace(hour=9, minute=28)), mdates.date2num(d0.replace(hour=ch, minute=2)))
@@ -478,17 +506,23 @@ def chart(sym, bars, trades, day, minutes=5, vol_src=None):
         a_.grid(True, axis="x", which="both", color=GRID, linewidth=0.4)
         for s in ("top", "right"):
             a_.spines[s].set_visible(False)
-    ax.set_title(f"{sym}  ·  {day}  ·  {minutes}m candles, RTH (ET)  ·  markers at the underlying",
-                 fontsize=8.5, color=INK, loc="left")
+    ax.set_title(f"{sym}  ·  {day}  ·  {minutes}m candles, RTH (ET)  ·  " +
+                 ("markers at the underlying" if trades else "no trade"), fontsize=8.5, color=INK, loc="left")
     # legend (identity never colour-only: shape + text)
     from matplotlib.lines import Line2D
-    h = [Line2D([], [], marker="^", color="w", markerfacecolor=MUTED, markersize=7, label="entry, call"),
-         Line2D([], [], marker="v", color="w", markerfacecolor=MUTED, markersize=7, label="entry, put"),
-         Line2D([], [], marker="o", color="w", markerfacecolor=WIN, markersize=6, label="exit, win"),
-         Line2D([], [], marker="X", color="w", markerfacecolor=LOSS, markersize=6, label="exit, loss")]
+    if trades:
+        h = [Line2D([], [], marker="^", color="w", markerfacecolor=MUTED, markersize=7, label="entry, call"),
+             Line2D([], [], marker="v", color="w", markerfacecolor=MUTED, markersize=7, label="entry, put"),
+             Line2D([], [], marker="o", color="w", markerfacecolor=WIN, markersize=6, label="exit, win"),
+             Line2D([], [], marker="X", color="w", markerfacecolor=LOSS, markersize=6, label="exit, loss")]
+    else:
+        h = [Line2D([], [], marker="D", color="w", markerfacecolor=MUTED, markersize=5,
+                    label="bot decision (journal)")] if marks else []
     if used:
         h.append(plt.Rectangle((0, 0), 1, 1, color=ACCENT, alpha=0.12, label="entry window(s): " + ", ".join(sorted(used))))
-    ax.legend(handles=h, loc="upper right", fontsize=6.3, frameon=True, framealpha=0.9, edgecolor=GRID, ncol=3)
+    if h:
+        ax.legend(handles=h, loc="upper right" if trades else "lower right", fontsize=6.3, frameon=True,
+                  framealpha=0.9, edgecolor=GRID, ncol=3)
     fig.tight_layout(pad=0.4)
     buf = io.BytesIO()
     fig.savefig(buf, format="png")
@@ -591,6 +625,32 @@ def trade_table(trades):
     return table(data, [x * inch for x in w], bold_last=len(trades) > 1)
 
 
+def fleet_roster(day, traded=()):
+    """v1.11 -> (symbols, source): every fleet symbol of the day, the tag's roster first. Read only: the last tagged fleet
+    the wake's discovery saved (instance_registry.load_last_fleet, no AWS call); else the boxes the close's journal
+    manifest names for the day; a traded symbol is always kept. Index first (INDEX_FIRST), then alphabetical."""
+    syms, src = set(), ""
+    try:
+        sys.path.insert(0, DTP_ROOT)
+        import instance_registry as IR                       # noqa: E402
+        last = IR.load_last_fleet()
+        if last and last.get("boxes"):
+            syms, src = set(last["boxes"]), f"the tagged fleet (last discovered {last.get('saved_at', '?')})"
+    except Exception as exc:                                 # noqa: BLE001
+        src = f"tag roster unreadable ({type(exc).__name__})"
+    if not syms:
+        man = os.path.join(NTW.BOTLOG_DIR, day, "journal_manifest.tsv")
+        try:
+            with open(man, encoding="utf-8") as fh:
+                syms = {ln.split("\t", 1)[0] for ln in fh.read().splitlines()[1:] if ln.strip()}
+            src = (src + "; " if src else "") + f"the close's journal manifest for {day}"
+        except OSError:
+            src = (src + "; " if src else "") + "no roster file: the traded symbols only"
+    syms |= set(traded)
+    syms.discard("VIX")
+    return [s for s in INDEX_FIRST if s in syms] + sorted(s for s in syms if s not in INDEX_FIRST), src
+
+
 def compute(day):
     """The data pass, shared by the PDF and --facts (v1.1): one place computes every figure both print."""
     every, tmeta, dropped = load_day_trades(day)
@@ -606,7 +666,9 @@ def compute(day):
     sym_pnl = {s: sum(r["_pnl"] for r in rs) for s, rs in by_sym.items()}
     order = [s for s in INDEX_FIRST if s in by_sym] + sorted(
         [s for s in by_sym if s not in INDEX_FIRST], key=lambda s: -abs(sym_pnl[s]))
-    bars, binfo = load_bars(day, order + ["VIX"])
+    roster, roster_src = fleet_roster(day, order)                       # v1.11: every fleet symbol, traded or not
+    untraded = [s for s in roster if s not in by_sym]
+    bars, binfo = load_bars(day, order + untraded + ["VIX"])
     proxied = {}
     for _sym, _px in VOL_PROXY.items():
         if bars.get(_sym) and not any(b[5] for b in bars[_sym]):
@@ -616,6 +678,7 @@ def compute(day):
                               for t, o, h, l, c, _v in bars[_sym]]
                 proxied[_sym] = _px
     vix = tape_stats(bars.get("VIX") or [])
+    no_trade = {s: NTW.explain(day, s, bars=bars.get(s)) for s in untraded}   # v1.11: never raises
 
     tot_p = sum(r["_pnl"] for r in trades)
     tot_f = sum(r["_fee"] or 0 for r in trades)
@@ -638,7 +701,8 @@ def compute(day):
     return {"trades": trades, "tmeta": tmeta, "dropped": dropped, "by_sym": by_sym, "sym_pnl": sym_pnl,
             "order": order, "bars": bars, "binfo": binfo, "proxied": proxied, "vix": vix, "tot_p": tot_p,
             "tot_f": tot_f, "unpriced": unpriced, "nwin": nwin, "cash_rows": cash_rows,
-            "after_cap": after_cap, "paper_on_cash": paper_on_cash, "would_pop": would_pop(day)}
+            "after_cap": after_cap, "paper_on_cash": paper_on_cash, "would_pop": would_pop(day),
+            "roster": roster, "roster_src": roster_src, "untraded": untraded, "no_trade": no_trade}
 
 
 def would_pop(day):
@@ -698,7 +762,7 @@ def facts(day):
                   "pnl_mark_usd": r["_pnl"], "fee_usd": r["_fee"], "contract": contract_label(r)})
         rows.append(d)
     tape = {}
-    for s in c["order"] + ["VIX"]:
+    for s in c["order"] + c["untraded"] + ["VIX"]:
         t = tape_stats(c["bars"].get(s) or [])
         if t:
             t = dict(t, high_t=_jt(t["high_t"]), low_t=_jt(t["low_t"]))
@@ -723,6 +787,9 @@ def facts(day):
                               "fees": round(sum(r["_fee"] or 0 for r in c["by_sym"][s]), 2)} for s in c["order"]},
             "tape": tape, "bars": {s: v["bars"] for s, v in c["binfo"].items()}, "volume_proxy": c["proxied"],
             "trades": rows,
+            "roster": c["roster"], "roster_source": c["roster_src"],
+            "no_trade": {s: {"lines": v["lines"], "determined": v["determined"], "source": v["source"]}
+                         for s, v in c["no_trade"].items()},
             "as_cash": "every figure above is as cash would have traded: after_cap trades (paper past the would-be "
                        "catastrophic cap) and a cash box's paper rows are beside, never inside (OTV5 r151, dtp r578)",
             "after_cap": _extra(c["after_cap"]), "paper_on_cash": _extra(c["paper_on_cash"]),
@@ -902,6 +969,8 @@ def build(day, notes, out_dir, recs=None, leads=None):
     sym_pnl, order, bars, binfo, proxied, vix = (c["sym_pnl"], c["order"], c["bars"], c["binfo"], c["proxied"],
                                                  c["vix"])
     tot_p, tot_f, unpriced, nwin, cash_rows = c["tot_p"], c["tot_f"], c["unpriced"], c["nwin"], c["cash_rows"]
+    untraded, no_trade = c["untraded"], c["no_trade"]                  # v1.11
+    roster, roster_src = c["roster"], c["roster_src"]
 
     notes = normalize_notes(notes)
     snotes = notes.get("symbols", {})
@@ -982,6 +1051,10 @@ def build(day, notes, out_dir, recs=None, leads=None):
         data.append([s, str(len(by_sym[s])), money(sym_pnl[s]), money(f, sign=False), money(sym_pnl[s] - f),
                      pct(ts_["oc"]) if ts_ else "no bars",
                      f"{ts_['low']:,.2f} – {ts_['high']:,.2f}" if ts_ else "no bars"])
+    for s in untraded:                                   # v1.11: every fleet symbol, the untraded ones with 0
+        ts_ = tape_stats(bars.get(s) or [])
+        data.append([s, "0", "—", "—", "—", pct(ts_["oc"]) if ts_ else "no bars",
+                     f"{ts_['low']:,.2f} – {ts_['high']:,.2f}" if ts_ else "no bars"])
     data.append(["Total", str(len(trades)), money(tot_p), money(tot_f, sign=False), money(tot_p - tot_f), "", ""])
     st.append(Spacer(1, 4))
     st.append(table(data, [x * inch for x in (0.8, 0.6, 1.15, 0.8, 1.0, 1.0, 1.6)], bold_last=True))
@@ -1030,6 +1103,41 @@ def build(day, notes, out_dir, recs=None, leads=None):
             st.append(P(auto_tape, "small"))
         for lab, txt in parts:
             st.append(Paragraph(f"<b>{esc(lab)}.</b> {esc(txt)}", S["body"]))
+        st.append(Spacer(1, 8))
+    # v1.11 (BRIEF.13): every fleet symbol that did not trade - its chart and why no trade
+    if untraded:
+        st.append(P("Symbols with no trade", "h2"))
+        st.append(P("The operator, 2026-12-08: every fleet symbol's chart, every day, so a missed trade can be judged. "
+                    f"Roster: {roster_src}. \"Why no trade\" is read from the box's full-day journal copied at the "
+                    "close (gate lines with their stated reasons, Runaway's ORB / 50% state on every box, PARK's 11:01 decision on the index boxes only: "
+                    "on an equity box PARK is moot and not mentioned), the "
+                    "nightly review's refusals file and the 1m bars (tools/no_trade_why.py). Shaded: the entry windows "
+                    "of the setups active on the box; grey diamonds: the bot's decisions at the underlying.", "small"))
+    for s in untraded:
+        nt = no_trade.get(s) or {"lines": ["Why no trade: NOT DETERMINED — no result."], "marks": [], "setups": []}
+        block = [P(f"{s}  ·  no trade", "h2")]
+        if bars.get(s):
+            wins = [lab for _a, _b, lab in ENTRY_WINDOWS if any(x in lab for x in nt.get("setups") or [])]
+            block.append(Image(chart(s, bars[s], [], day, vol_src=proxied.get(s), marks=nt.get("marks"),
+                                     windows=wins), width=7.4 * inch, height=CHART_H * inch))
+            sp = spikes(bars[s])
+            if sp:
+                block.append(P(f"Possible bad prints (a bar 3% off both neighbours): {', '.join(f'{t:%H:%M}' for t in sp)}.",
+                               "small"))
+        else:
+            gaps.append(s)
+            block.append(P(f"No 1m bars in S3 for {s} on {day} (raw/candles/dt={day}/sym={s}/interval=1m/: "
+                           f"{binfo.get(s, {}).get('objects', 0)} objects). Chart omitted.", "small"))
+        ts_ = tape_stats(bars.get(s) or [])
+        block.append(P((f"Open {ts_['open']:,.2f}, close {ts_['close']:,.2f} ({pct(ts_['oc'])}); high {ts_['high']:,.2f} "
+                        f"at {ts_['high_t']:%H:%M}, low {ts_['low']:,.2f} at {ts_['low_t']:%H:%M}; first hour "
+                        f"{pct(ts_['fh'])}, 11:00→15:45 {pct(ts_['mid'])}.") if ts_ else "No bars.", "small"))
+        block.append(Paragraph("<b>Why no trade.</b> " + esc(" ".join(nt["lines"])), S["body"]))
+        sn = snotes.get(s, {})
+        if sn.get("tape") or sn.get("better"):
+            block.append(Paragraph("<b>Analyst.</b> " + esc(" ".join(x for x in (sn.get("tape"), sn.get("better")) if x)),
+                                   S["body"]))
+        st.append(KeepTogether(block))
         st.append(Spacer(1, 8))
     st.append(P("Day totals", "h2"))
     st.append(P(f"{len(trades)} trades, {nwin} winners: **{money(tot_p)}** at the mark; fees "
@@ -1257,13 +1365,18 @@ def build(day, notes, out_dir, recs=None, leads=None):
                 f"{sum(dropped.values()) if dropped else 0}).",
                 "Fees: OTV5 tests/fees.py fees_for (control fee model; the warehouse rows carry no fee column).",
                 "Candles: S3 raw/candles/dt=<day>/sym=<S>/interval=1m (TastyTrade feed, latest push per bar): " +
-                ", ".join(f"{s} {binfo[s]['bars']}" for s in order + ["VIX"] if s in binfo) + " RTH bars."]
+                ", ".join(f"{s} {binfo[s]['bars']}" for s in order + untraded + ["VIX"] if s in binfo) + " RTH bars.",
+                f"Roster (v1.11): {roster_src}: " + ", ".join(roster) + ".",
+                f"Why no trade (v1.11): the conductor's full-day journal copies ~/reviews/daily_brief/botlogs/{day}/"
+                f"<SYM>.journal.gz, ~/reviews/refusals/{day}.csv, the 1m bars (tools/no_trade_why.py v1.0)" + (
+                    "; NOT DETERMINED for " + ", ".join(s for s in untraded if not no_trade[s]["determined"])
+                    if any(not no_trade[s]["determined"] for s in untraded) else "") + "."]
     for s_ in base_src + sources:
         st.append(P("· " + s_, "small"))
     doc.build(st, onFirstPage=on_page, onLaterPages=on_page)
     return path, {"day": day, "pdf": path, "pages": pages[0], "trades": len(trades), "paper": tot_p, "fees": tot_f,
                   "cash": cash_p, "cash_fees": cash_f,
-                  "symbols": order, "gaps": gaps, "bars": binfo,
+                  "symbols": order, "untraded": untraded, "gaps": gaps, "bars": binfo,
                   "cash_rows": [(x[0]["symbol"], SHORT.get(x[0]["strategy"]), x[3], x[4], round(x[6], 2),
                                  round(x[7], 2)) for x in cash_rows]}
 

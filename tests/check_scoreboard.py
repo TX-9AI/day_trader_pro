@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_scoreboard.py  v1.0  (SB11-SB14 added before the land, the operator 2026-12-04: trend / chop days,
+day_trader_pro/tests/check_scoreboard.py  v1.1
+v1.1  2026-12-08  dtp r604 / BRIEF.13 (daily_brief v1.11: every fleet symbol's chart, why no trade). SB10 wants daily_brief
+      v1.11. Same checks otherwise.
+v1.0  (SB11-SB14 added before the land, the operator 2026-12-04: trend / chop days,
       R multiples, REC-20261204-8)
 v1.0  2026-12-04  dtp r601 / SCORE.1 — new. THE DAILY SCOREBOARD (tools/scoreboard.py v1.0): win rate, entry score and
       giveback per box and fleet, per strategy, today + since 2026-12-07 + the baselines (the operator, 2026-12-04:
@@ -304,7 +307,7 @@ def main():
     try:
         src = read(os.path.join(TOOLS, "daily_brief.py"))
         i_sb, i_hl = src.find("st.extend(scoreboard_block(day))"), src.find('if notes.get("headline"):')
-        ok_src = "daily_brief.py  v1.10" in src and 0 < i_sb < i_hl and "def scoreboard_block(day):" in src
+        ok_src = "daily_brief.py  v1.11" in src and 0 < i_sb < i_hl and "def scoreboard_block(day):" in src
         r10 = os.path.join(TMP, "r10")
         rows, left = SB.trade_rows(day, [rec("QQQ", "RunawayContinuation", "long", 50.0, iso(day, 9, 43),
                                              iso(day, 10, 0, 30), 101.6)], lambda s: lb)
