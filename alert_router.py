@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-# day_trader_pro/alert_router.py — v0.5.4
+# day_trader_pro/alert_router.py — v0.5.5
+# v0.5.5 (2026-12-09) — dtp r605 / SENDLOG.1 — THE LOG SAYS WHETHER A TELEGRAM RETRY DELIVERED (REC-20261204-12). A send
+#   that failed and was retried left only "send failed (..); retry N" lines, so nobody could tell from the log whether
+#   the message ever reached the operator. _send_due() now logs, with the alert id(s) (box|id, else the message label):
+#     on a success after one or more failures:  "sent after N attempt(s) [ids] (label): <text>"
+#     on the final failure (fatal or past DELIVERY_DEADLINE_S):  "NOT sent after N attempt(s) - DROPPED (why) [ids]
+#       (label): <text>"  (it replaces the old "DROPPED after N attempt(s)" line, same moment, same counter)
+#   and each "send failed (..); retry N" line carries the same [ids]. A first-try success stays silent (as before).
+#   Logging only: no pacing, retry, backoff, drop or spool behaviour changes. Gate tests/check_alert_router.py v1.6 A31.
 # v0.5.4 (2026-12-05) — dtp r603 / FOLLOW.1 — THE ROUTER FOLLOWS A BOX FROM ITS START (REC-20261125-7). pager v0.3.0
 #   rescans at once and every 2 s for 180 s after a START row in the power ledger, follows pending boxes, and retries a
 #   booting box's stream every 1 s, so the first ack line reaches the box before its bot pages UP and the 09:15 boot
@@ -161,7 +169,7 @@ import alert_triage
 import config
 import ettime
 
-__version__ = "0.5.4"
+__version__ = "0.5.5"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 
@@ -239,6 +247,16 @@ def _shape(text, box):
         t = t.replace(box, "{SYM}")
     t = re.sub(r"\d+(?:[.:]\d+)*", "#", t)
     return re.sub(r"\s+", " ", t).strip()[:160]
+
+
+def _ids_tag(m, cap=6):
+    """v0.5.5: the alert ids a queued message carries, for the send log: "[QQQ|28cd682.3, ..]" (at most cap, then
+    "+N more"); "[no id]" for a message control made itself with none (the label then names it)."""
+    ids = [str(i) for i in (m.ids or [])]
+    if not ids:
+        return "[no id]"
+    more = " +%d more" % (len(ids) - cap) if len(ids) > cap else ""
+    return "[%s%s]" % (", ".join(ids[:cap]), more)
 
 
 # ── the queue entry ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1196,6 +1214,9 @@ class Router:
             m.attempts += 1
             if verdict == "ok":
                 self.fail_since = None
+                if m.attempts > 1:                      # v0.5.5: a retry that delivered says so, with its ids
+                    self.log("sent after %d attempt(s) %s (%s): %s" % (m.attempts, _ids_tag(m), m.label,
+                                                                     m.text[:80].replace("\n", " ")))
                 self.sent.append((now, m.label, m.text))
                 self._spool({"t": "done", "ids": m.ids})
                 return True
@@ -1203,7 +1224,8 @@ class Router:
                 self.fail_since = now
             if verdict == "fatal" or now - m.enq >= DELIVERY_DEADLINE_S:
                 self.dropped += 1
-                self.log("DROPPED after %d attempt(s) (%s): %s" % (m.attempts, why, m.text[:80].replace("\n", " ")))
+                self.log("NOT sent after %d attempt(s) - DROPPED (%s) %s (%s): %s" % (
+                    m.attempts, why, _ids_tag(m), m.label, m.text[:80].replace("\n", " ")))
                 self._spool({"t": "done", "ids": m.ids, "dropped": True})
                 return False
             if wait is not None:
@@ -1211,7 +1233,7 @@ class Router:
             else:
                 m.not_before = now + m.backoff
                 m.backoff = min(m.backoff * 2, BACKOFF_CAP_S)
-            self.log("send failed (%s); retry %d" % (why, m.attempts))
+            self.log("send failed (%s); retry %d %s" % (why, m.attempts, _ids_tag(m)))
             heapq.heappush(self.queue, (prio, seq, m))
         return False
 

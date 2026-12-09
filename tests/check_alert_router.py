@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_alert_router.py  v1.5
+day_trader_pro/tests/check_alert_router.py  v1.6
+v1.6  2026-12-09  dtp r605 / SENDLOG.1 — the send log says whether a Telegram retry delivered (alert_router v0.5.5,
+      REC-20261204-12).
+  A31 (a) a SUM alert whose first two posts fail (a 502, then a raising post) and third succeeds -> two "send failed
+      (..); retry N [box|id]" lines and ONE "sent after 3 attempt(s) [box|id] (SUM): <text>"; no NOT-sent line;
+      delivered once. (b) an alert whose every post fails until DELIVERY_DEADLINE_S -> ONE "NOT sent after N
+      attempt(s) - DROPPED (..) [box|id] (SUM): <text>", N = the posts made, never delivered, no "sent after".
+      (c) a "fatal" verdict on the first post -> "NOT sent after 1 attempt(s)". (d) a first-try success logs no
+      "sent after" line. (e) pacing / backoff unchanged: the (a) post times are the v0.5.4 ladder (2 s, then 4 s).
+  BORN RED on dtp 54508cb (r604): A31
 v1.5  2026-12-05  dtp r603 / FOLLOW.1 — the router follows a box from its start (pager v0.3.0, alert_router v0.5.4).
   A30 health.json carries "first_acked" {box: epoch} (pager.ack_first, the boot check's ack-before-UP read) beside
       "acked", absent when not given; run() writes it from the pager, and hands the pager the REAL discovery with no
@@ -473,12 +482,13 @@ def main():
     route3(ar)
     route4(ar)
     follow1(ar)
+    sendlog1(ar)
 
     print("")
     if FAILS:
         print("FAILED: {}".format(", ".join(FAILS)))
         return 1
-    print("ALL PASS (30)")
+    print("ALL PASS (31)")
     return 0
 
 
@@ -1061,6 +1071,82 @@ def follow1(ar):
             and "first_acked" not in hb and "first_acked=dict(pg.ack_first)" in src
             and '"discover_fn": discover_fn' in src and "power_log" not in src)
     check("A30", ok30, "health=%r later=%r" % (h, hb))
+
+
+class _Boom(Exception):
+    pass
+
+
+def sendlog1(ar):
+    """v1.6 (dtp r605 SENDLOG.1): A31. Anything raising is A31 FAIL (born red: no _ids_tag)."""
+    try:
+        _sendlog1(ar)
+    except Exception as e:                                          # noqa: BLE001
+        check("A31", False, "raised %s: %s" % (type(e).__name__, e))
+
+
+def _sendlog1(ar):
+    out = {}
+
+    def scenario(verdicts, tail):
+        del LOGS[:]
+
+        class P(Post):
+            def __call__(self, text):
+                self.calls.append((CLK.t, text))
+                v = self.verdicts.pop(0) if self.verdicts else ("ok", None, "200")
+                if v == "raise":
+                    raise _Boom("connection reset")
+                if v[0] == "ok":
+                    self.sent.append((CLK.t, text))
+                return v
+        p = P(verdicts=verdicts)
+        r = mk(p)
+        a = rec("QQQ", "SUM", ref="", text="QQQ daily summary line")
+        r.ingest_alert("QQQ", a)
+        run_until(r, T0 + tail, step=0.1)
+        aid = "QQQ|%s" % a["id"]
+        logs = [str(x) for x in LOGS]
+        return p, logs, aid
+
+    # (a) fail, fail, succeed
+    pa, la, ida = scenario([("retry", None, "502 Bad Gateway"), "raise"], 30)
+    fails_a = [x for x in la if x.startswith("send failed")]
+    sent_a = [x for x in la if x.startswith("sent after")]
+    ts = [t for t, _ in pa.calls]
+    ok_a = (len(pa.sent) == 1 and len(pa.calls) == 3 and len(fails_a) == 2
+            and fails_a[0] == "send failed (502 Bad Gateway); retry 1 [%s]" % ida
+            and fails_a[1] == "send failed (_Boom: connection reset); retry 2 [%s]" % ida
+            and sent_a == ["sent after 3 attempt(s) [%s] (SUM): QQQ daily summary line" % ida]
+            and not any(x.startswith("NOT sent") for x in la)
+            and abs((ts[1] - ts[0]) - ar.BACKOFF_START_S) < 0.15 and abs((ts[2] - ts[1]) - 2 * ar.BACKOFF_START_S) < 0.15)
+    out["a"] = sent_a
+    # (b) every post fails until the delivery deadline
+    pb, lb, idb = scenario([("retry", None, "503 Service Unavailable")] * 1000, ar.DELIVERY_DEADLINE_S + 120)
+    nots = [x for x in lb if x.startswith("NOT sent")]
+    n = len(pb.calls)
+    ok_b = (not pb.sent and n >= 2 and len(nots) == 1
+            and nots[0] == "NOT sent after %d attempt(s) - DROPPED (503 Service Unavailable) [%s] (SUM): QQQ daily "
+                           "summary line" % (n, idb)
+            and not any(x.startswith("sent after") for x in lb))
+    out["b"] = nots
+    # (c) fatal at once
+    pc, lc, idc = scenario([("fatal", None, "400 Bad Request: chat not found")], 10)
+    ok_c = (not pc.sent and [x for x in lc if x.startswith("NOT sent")] ==
+            ["NOT sent after 1 attempt(s) - DROPPED (400 Bad Request: chat not found) [%s] (SUM): QQQ daily summary "
+             "line" % idc])
+    # (d) first-try success: silent
+    pd, ld, _ = scenario([], 10)
+    ok_d = len(pd.sent) == 1 and not any(x.startswith(("sent after", "NOT sent", "send failed")) for x in ld)
+    # the tag for a message with no ids, and a long id list
+    m0 = ar.Msg("x", 1, [], 0.0, label="finding")
+    m9 = ar.Msg("x", 1, ["B|%d" % i for i in range(9)], 0.0)
+    ok_tag = ar._ids_tag(m0) == "[no id]" and ar._ids_tag(m9) == "[B|0, B|1, B|2, B|3, B|4, B|5 +3 more]"
+    for k, v in out.items():
+        for line in v:
+            print("        sample(%s): %s" % (k, line))
+    check("A31", ok_a and ok_b and ok_c and ok_d and ok_tag and ar.__version__ == "0.5.5",
+          "a=%s %r b=%s %r c=%s d=%s tag=%s" % (ok_a, la, ok_b, nots, ok_c, ok_d, ok_tag))
 
 
 if __name__ == "__main__":
