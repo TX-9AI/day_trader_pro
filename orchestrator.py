@@ -1,4 +1,13 @@
-# day_trader_pro/orchestrator.py — v0.9.0
+# day_trader_pro/orchestrator.py — v0.9.1
+# v0.9.1 (2026-12-09) — dtp r607 / WAKE.2. THE PARITY READ WAITS FOR A BOX STILL BOOTING (REC-20261207-6). The parity
+#   check runs the moment EC2 reports "running", which is BEFORE the box has booted: the bots start at 09:15:21-:33 ET
+#   and the read went out at ~09:15:2x, one try with no retry, so the first box asked (AMZN, first in sorted order) or a
+#   slow booter (NFLX 12-04, optionsbot up at 09:15:33 against 09:15:23 for the rest) read "no HEAD" although it was
+#   on the right code (11-30, 12-01, 12-07 AMZN; 12-04 NFLX; the 09:19 morning check read 119a0a7 on all 9 on 12-07).
+#   _fleet_parity now re-asks each box with no HEAD every PARITY_RETRY_EVERY_S (5 s) until PARITY_RETRY_S (90 s)
+#   after the first pass, re-reading the fleet IPs for a box that had none; a box that answers on a retry is
+#   confirmed; one that never answers is still a GAP, named with the wait: "no HEAD from: AMZN (after 90 s of
+#   retries)". A box that did not reach running is not retried. Gate tests/check_wake_roster.py v1.1 W7c.
 # v0.9.0 (2026-12-05) — dtp r599 / WAKE.1. NO FLOOR, NO DISCRETIONARY: EVERY TAGGED INSTANCE WAKES AND TRADES. The
 #   operator, 2026-12-04 10:02 ET: "No floor. No discretionary. Every tagged instance wakes & trades." (REC-20261204-5,
 #   his "Yes" ~10:30 ET.) (1) The wake set is instance_registry.roster(): the boxes tagged
@@ -80,6 +89,7 @@ CLI:
 
 import argparse
 import sys
+import time as _time
 
 import config
 import os as _os
@@ -227,6 +237,12 @@ def run(dry_run=False, gate=True):
 
 
 BOX_REPO = _os.environ.get("DTP_BOX_REPO", "options-trader")   # box-side checkout
+# r607 / WAKE.2: how long the parity read keeps re-asking a box that gave no HEAD
+# (the boxes finish booting 5-20 s after EC2 says "running"), and how often.
+PARITY_RETRY_S = 90
+PARITY_RETRY_EVERY_S = 5
+_sleep = _time.sleep                                     # seams for the gate
+_now = _time.monotonic
 CONTROL_REPO = _os.environ.get("DTP_CONTROL_REPO",
                                "~/OTV5")                         # control-side twin (CTL.1: was the absent v3)
 
@@ -247,6 +263,11 @@ def _fleet_parity(resolved, reached):
     wake resolved; a box that returned no HEAD (or did not reach running) is a
     GAP, named, never dropped from the count: "parity: 8 of 9 confirmed on
     <sha> (vs origin)" + "no HEAD from: NFLX". It read "8/8" on 2026-12-04.
+    r607 / WAKE.2 — A BOX STILL BOOTING IS RE-ASKED. EC2 says "running" 5-20 s
+    before the box answers ssh; a box with no HEAD is re-asked every
+    PARITY_RETRY_EVERY_S until PARITY_RETRY_S, and only then named a gap
+    ("no HEAD from: AMZN (after 90 s of retries)"). AMZN read "no HEAD" on
+    11-30, 12-01 and 12-07 (first in sorted order) while on the right code.
     Never raises, never blocks the wake — informational.
     """
     if getattr(config, "MOCK_AWS", False):
@@ -261,29 +282,59 @@ def _fleet_parity(resolved, reached):
 
     total = len(resolved)
     heads, no_head, down = {}, [], []
-    for sym, iid in sorted(resolved.items()):
-        if not reached.get(iid):
-            down.append(sym)
-            continue
+
+    def _read(sym):
         ip = ip_by_sym.get(sym)
         if not ip:
-            no_head.append(sym)
-            continue
+            return None
         try:
             rc, out, _ = ssh_util.ssh_run(
                 ip, f"git -C ~/{BOX_REPO} rev-parse HEAD", timeout=10)
             h = (out or "").strip()
             if rc == 0 and len(h) >= 7:
-                heads[sym] = h[:7]
-            else:
-                no_head.append(sym)
+                return h[:7]
         except Exception:                          # noqa: BLE001
+            pass
+        return None
+
+    for sym, iid in sorted(resolved.items()):
+        if not reached.get(iid):
+            down.append(sym)
+            continue
+        h = _read(sym)
+        if h:
+            heads[sym] = h
+        else:
             no_head.append(sym)
+
+    # r607 / WAKE.2 — "running" is not "booted". A box asked in its first seconds
+    # refuses ssh; re-ask the boxes with no HEAD until the window closes.
+    waited = False
+    if no_head and PARITY_RETRY_S > 0:
+        waited = True
+        deadline = _now() + PARITY_RETRY_S
+        while no_head and _now() < deadline:
+            _sleep(min(PARITY_RETRY_EVERY_S, max(0.0, deadline - _now())))
+            if any(s not in ip_by_sym for s in no_head):
+                try:
+                    ip_by_sym.update({s: ip for s, ip, st in fleet.get_fleet()
+                                      if st == "running" and ip})
+                except Exception:                  # noqa: BLE001
+                    pass
+            for sym in list(no_head):
+                if _now() >= deadline:
+                    break
+                h = _read(sym)
+                if h:
+                    heads[sym] = h
+                    no_head.remove(sym)
 
     def _gaps():
         g = ""
         if no_head:
             g += f"\n  \u26a0 no HEAD from: {', '.join(sorted(no_head))}"
+            if waited:
+                g += f" (after {PARITY_RETRY_S} s of retries)"
         if down:
             g += f"\n  \u26a0 not running: {', '.join(sorted(down))}"
         return g

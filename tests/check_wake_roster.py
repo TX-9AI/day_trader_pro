@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_wake_roster.py  v1.0
+day_trader_pro/tests/check_wake_roster.py  v1.1
+v1.1  2026-12-09  dtp r607 / WAKE.2 (REC-20261207-6) — the parity read re-asks a box still booting. 12-07 the wake read
+      "8 of 9 confirmed" + "no HEAD from: AMZN" although AMZN ran 119a0a7: the read went out the moment EC2 said
+      "running", one try, before the box answered ssh (AMZN also 11-30, 12-01; NFLX 12-04).
+  W7c a box that refuses the first N asks and then answers is CONFIRMED ("9 of 9", no gap); a box that never answers
+      is re-asked until PARITY_RETRY_S after the first pass (the last sleep trimmed to the window) and then named "no HEAD from: NFLX (after 90 s of retries)"; the retries sleep
+      at most PARITY_RETRY_EVERY_S, never past the window; a box with no IP on the first pass is found on a fleet re-read;
+      a box that did not reach running is never asked. Fake clock: no real sleep.
+      Born red on c2a846c (r606) at W7c-1 W7c-2 W7c-3 W7c-4 (one try, no retry); W7 / W7b now run on the fake clock
+      too, so the gate never sleeps the 90 s window for real.
 v1.0  2026-12-05  dtp r599 / WAKE.1 — THE TAG IS THE ROSTER: EVERY TAGGED INSTANCE WAKES AND TRADES.
       The operator, 2026-12-04 10:02 ET: "No floor. No discretionary. Every tagged instance wakes & trades."
       (REC-20261204-5; his "Yes" ~10:30 ET.) Until r599 a discovery that raised or returned nothing woke the
@@ -338,7 +347,11 @@ def w7():
     resolved = {s: "i-" + s.lower() for s in NINE}
     reached = {i: True for i in resolved.values()}
     ips = {s: f"10.0.1.{n}" for n, s in enumerate(NINE)}
-    saved = (fleet.get_fleet, ssh_util.ssh_run, config.MOCK_AWS, orch.CONTROL_REPO)
+    saved = (fleet.get_fleet, ssh_util.ssh_run, config.MOCK_AWS, orch.CONTROL_REPO,
+             getattr(orch, "_sleep", None), getattr(orch, "_now", None))
+    clock = [0.0]
+    orch._sleep = lambda secs: clock.__setitem__(0, clock[0] + secs)
+    orch._now = lambda: clock[0]
 
     def _ssh(ip, cmd, timeout=None, **k):
         if ip == ips["NFLX"]:
@@ -353,13 +366,91 @@ def w7():
         reached2 = dict(reached, **{"i-sofi": False})
         line2 = orch._fleet_parity(resolved, reached2)
     finally:
-        fleet.get_fleet, ssh_util.ssh_run, config.MOCK_AWS, orch.CONTROL_REPO = saved
+        fleet.get_fleet, ssh_util.ssh_run, config.MOCK_AWS, orch.CONTROL_REPO = saved[:4]
+        orch._sleep, orch._now = saved[4], saved[5]
     ck("W7 parity: a box with no HEAD is a GAP - 'parity: 8 of 9 confirmed on abcdef1', 'no HEAD from: NFLX'",
        "parity: 8 of 9 confirmed on abcdef1" in line and "no HEAD from: NFLX" in line and "8/8" not in line,
        repr(line))
     ck("W7b a box that did not reach running is a gap too ('7 of 9', 'not running: SOFI')",
        "parity: 7 of 9 confirmed on abcdef1" in line2 and "not running: SOFI" in line2
        and "no HEAD from: NFLX" in line2, repr(line2))
+    w7c()
+
+
+def w7c():
+    """r607 / WAKE.2: a box still booting is re-asked; one that never answers is a gap after the window."""
+    import config
+    import fleet
+    import ssh_util
+    import orchestrator as orch
+    resolved = {s: "i-" + s.lower() for s in NINE}
+    reached = {i: True for i in resolved.values()}
+    ips = {s: f"10.0.2.{n}" for n, s in enumerate(NINE)}
+    saved = (fleet.get_fleet, ssh_util.ssh_run, config.MOCK_AWS, orch.CONTROL_REPO,
+             getattr(orch, "_sleep", None), getattr(orch, "_now", None))
+    clock, sleeps, asks = [0.0], [], {}
+    sha = "119a0a7" + "0" * 33 + "\n"
+
+    def _sleep(secs):
+        sleeps.append(secs)
+        clock[0] += secs
+
+    def _ssh_booting(ip, cmd, timeout=None, **k):
+        sym = next(s for s, v in ips.items() if v == ip)
+        asks[sym] = asks.get(sym, 0) + 1
+        clock[0] += 0.5
+        if sym == "AMZN" and asks[sym] <= 3:              # 12-07: AMZN refuses until it has booted
+            return 255, "", "ssh: connect to host port 22: Connection refused"
+        if sym == "NFLX" and kind[0] == "never":
+            return 255, "", "ssh: connect to host port 22: Connection refused"
+        return 0, sha, ""
+    kind = ["boot"]
+    fleets = []
+
+    def _fleet(only=None):
+        fleets.append(1)
+        if kind[0] == "noip" and len(fleets) == 1:       # first read: TSLA has no IP yet
+            return [(s, ("" if s == "TSLA" else ips[s]), "running") for s in NINE]
+        return [(s, ips[s], "running") for s in NINE]
+    out = {}
+    try:
+        orch._sleep, orch._now = _sleep, (lambda: clock[0])
+        fleet.get_fleet, ssh_util.ssh_run, config.MOCK_AWS = _fleet, _ssh_booting, False
+        orch.CONTROL_REPO = os.path.join(tempfile.mkdtemp(prefix="noctl_"), "absent")
+        if not hasattr(orch, "PARITY_RETRY_S"):
+            raise AttributeError("orchestrator.PARITY_RETRY_S absent (one try, no retry)")
+        for k in ("boot", "never", "noip", "down"):
+            kind[0], clock[0] = k, 0.0
+            asks.clear(); sleeps.clear(); fleets.clear()
+            r = dict(reached, **{"i-sofi": False}) if k == "down" else reached
+            line = orch._fleet_parity(resolved, r)
+            out[k] = (line, dict(asks), list(sleeps), clock[0], len(fleets))
+    except AttributeError as exc:
+        out = {k: (str(exc), {}, [], 0.0, 0) for k in ("boot", "never", "noip", "down")}
+    finally:
+        fleet.get_fleet, ssh_util.ssh_run, config.MOCK_AWS, orch.CONTROL_REPO = saved[:4]
+        orch._sleep, orch._now = saved[4], saved[5]
+    win = getattr(orch, "PARITY_RETRY_S", 90)
+    every = getattr(orch, "PARITY_RETRY_EVERY_S", 5)
+    line, asks_b, sl, _, _ = out["boot"]
+    ck("W7c-1 AMZN refuses 3 asks then answers -> 'parity: 9 of 9 confirmed on 119a0a7', no gap",
+       "parity: 9 of 9 confirmed on 119a0a7" in line and "no HEAD" not in line and asks_b.get("AMZN") == 4
+       and all(asks_b.get(s) == 1 for s in NINE if s != "AMZN") and sl and all(0 < x <= every for x in sl),
+       repr((line, asks_b, sl)))
+    line, asks_n, sl, t, _ = out["never"]
+    ck(f"W7c-2 NFLX never answers -> re-asked until the {win} s window closes, then "
+       f"'8 of 9' + 'no HEAD from: NFLX (after {win} s of retries)'",
+       "parity: 8 of 9 confirmed on 119a0a7" in line
+       and f"no HEAD from: NFLX (after {win} s of retries)" in line
+       and asks_n.get("NFLX", 0) > 5 and 4.5 + win <= t <= 4.5 + win + 0.5, repr((line, asks_n.get("NFLX"), t)))
+    line, asks_i, _, _, nf = out["noip"]
+    ck("W7c-3 a box with no IP on the first pass is found on a fleet re-read and confirmed ('9 of 9')",
+       "parity: 9 of 9 confirmed on 119a0a7" in line and asks_i.get("TSLA") == 1 and nf >= 2,
+       repr((line, asks_i, nf)))
+    line, asks_d, _, _, _ = out["down"]
+    ck("W7c-4 a box that did not reach running is never asked or retried ('not running: SOFI', '8 of 9')",
+       "parity: 8 of 9 confirmed on 119a0a7" in line and "not running: SOFI" in line
+       and "SOFI" not in asks_d and "no HEAD" not in line, repr((line, asks_d)))
 
 
 GONE_ATTR = {"ALWAYS_ON", "MAX_DISCRETIONARY", "MODEL_MAX_TOKENS", "MOCK_LLM", "ENV_ANTHROPIC_KEY"}
