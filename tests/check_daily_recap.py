@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_daily_recap.py  v1.14
+day_trader_pro/tests/check_daily_recap.py  v1.15
+v1.15 2026-12-09  dtp r606 / SCORE.2 (daily_brief v1.12: the scoreboard block shows the paper exit fills; pinned by
+      tests/check_scoreboard.py SB10 / SB15). R11 wants daily_brief v1.12. Same checks otherwise.
 v1.14 2026-12-08  dtp r604 / BRIEF.13 (daily_brief v1.11: every fleet symbol's chart and why no trade; pinned by
       tests/check_no_trade_why.py W13-W14). R11 wants daily_brief v1.11. Same checks otherwise.
 v1.13 2026-12-04  dtp r601 / SCORE.1 (daily_brief v1.10: the scoreboard leads page one; pinned by
@@ -657,11 +659,11 @@ try:
     comp = True
 except py_compile.PyCompileError:
     comp = False
-ck("R11", comp and "daily_brief.py  v1.11" in gs and 'NOTES_DIR = os.path.expanduser("~/reviews/daily_brief/notes")' in gs
+ck("R11", comp and "daily_brief.py  v1.12" in gs and 'NOTES_DIR = os.path.expanduser("~/reviews/daily_brief/notes")' in gs
    and "--facts" in gs and "--summary-json" in gs and "/home/ubuntu/venvs/daily_brief" in gs
    and not os.path.exists(os.path.join(TOOLS, "venv")) and not os.path.exists(os.path.join(TOOLS, "notes"))
    and "11-20 showed" not in gs and os.path.exists(os.path.join(TOOLS, "daily_brief.requirements.txt")),
-   "tools/daily_brief.py v1.11 compiles; notes under ~/reviews/daily_brief/notes; no venv or notes in the repo")
+   "tools/daily_brief.py v1.12 compiles; notes under ~/reviews/daily_brief/notes; no venv or notes in the repo")
 
 # ── R12 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 _r12q = os.path.join(TMP, "q12.md")

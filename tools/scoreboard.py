@@ -1,6 +1,24 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/scoreboard.py — v1.0
+day_trader_pro/tools/scoreboard.py — v1.1
+v1.1  2026-12-09  dtp r606 / SCORE.2 — EVERY PAPER TRADE'S EXIT FILL TIME AND EXIT ORDER COUNT (REC-20261207-4). 12-07 UNH's
+      paper close took 14 min 18 s and 229 sell orders (the box's journal shows 230 SELL posts: the 230th was voided by
+      the strict-fill rule, a late-seen touch fills the earlier order and the later one "never existed"). OTV5 r181
+      PAPER.1 records every paper order in trades.db paper_orders, shipped as raw/paper_order (one object per row, key
+      paper_order/dt=<ET day>/sym=<SYM>/). Per paper trade, from the exit rows of its trade_id (kind exit, latest push
+      per (symbol, row id)):
+        exit_secs   = the fill - the exit decision: START = the earlier of the trade row's exit_submit_ts (stamped by
+                      exit_engine before the first close is dispatched: the decision) and the first exit order's
+                      post_epoch; END = the trade row's exit_fill_ts (the fill booked), else the filled order's
+                      post_epoch + seconds_to_fill, else exit_time.
+        exit_orders = the number of exit orders the trade posted (paper_orders exit rows).
+        exit_src    = paper_orders | no paper_orders (a paper trade with none: blank) | live (not measured here).
+      scoreboard_trades.csv gains exit_secs, exit_orders, exit_src; scoreboard.csv gains n_exit_timed, exit_secs_med,
+      exit_secs_p90, exit_orders_med, exit_orders_p90 (p90 = nearest rank: the ceil(0.9 n)-th smallest). A v1.0 file
+      (the 21 / 25 column header) is widened in place on the first write: its rows get the new columns blank (re-run
+      a day to fill them). NEW table exit_rows(): per box and FLEET, today and since 12-07, n timed, exit-to-fill
+      median / p90, orders median / p90, the slowest exit (time / orders / box); render_md and daily_brief v1.12 show it.
+      Read only on data (raw/paper_order objects of the paper trades' symbols on the day). Nothing else changes.
 v1.0  2026-12-04  dtp r601 / SCORE.1 — THE DAILY SCOREBOARD: WIN RATE, ENTRY SCORE AND GIVEBACK, PER BOX AND FLEET, PER
       STRATEGY, TODAY + SINCE 2026-12-07 + THE BASELINES. The operator, 2026-12-04: "If paper is the problem, we need a
       higher win rate, better entries & less giveback." / "Yes, and I want you working exhaustively to fix those
@@ -66,7 +84,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import review_kit as RK  # noqa: E402
 
-__version__ = "1.0"
+__version__ = "1.1"
 ER_THRESHOLD = 0.15108042207928823   # ORB_TRAIL_L49_20261204: median session ER of its DESIGN block's 95 sessions (frozen)
 ER_MIN_BARS = 30
 TARGET_R = 1.0                       # the operator, 2026-12-04: "raise our R value to at least one, bare minimum"
@@ -80,12 +98,16 @@ SWING_K = 3                          # 3 bars each side
 FLEET = "FLEET"
 SCORE_TRADE_COLS = ["date", "box", "strategy", "mode", "trade_id", "pnl", "win", "es_orig", "es_brk", "near_ext",
                     "c_share", "b_share", "xs_end", "full_move", "orb_w", "note", "r_usd", "r_mult", "r_src", "er",
-                    "day_type"]
+                    "day_type", "exit_secs", "exit_orders", "exit_src"]
 SCORE_COLS = ["date", "box", "strategy", "mode", "n", "wins", "win_rate", "n_scored", "es_orig_med", "es_brk_med",
               "near_ext_n", "c_med", "b_med", "xs_end_med", "pnl", "n_live", "n_paper", "note", "avg_r", "avg_win_r",
-              "avg_loss_r", "payoff", "day_type", "n_trend", "n_chop"]
+              "avg_loss_r", "payoff", "day_type", "n_trend", "n_chop", "n_exit_timed", "exit_secs_med",
+              "exit_secs_p90", "exit_orders_med", "exit_orders_p90"]
 TRADE_HDR = ",".join(SCORE_TRADE_COLS)
 BOX_HDR = ",".join(SCORE_COLS)
+# v1.1: the v1.0 headers (the new columns are appended; a v1.0 file is widened in place, its rows blank in them)
+V10_TRADE_HDR = ",".join(SCORE_TRADE_COLS[:21])
+V10_BOX_HDR = ",".join(SCORE_COLS[:25])
 # The operator's baselines (2026-12-04): win rate paper 10-27..11-27 ~48%, live 11-30..12-04 2/15; the scores are
 # CAPTURE_DECOMP_20261204's medians on its 180 Runaway trades 10-27..12-03 (115/180 trades within 0.05 W of the running extreme; the fire-level count was 74/115).
 BASELINE = {"win_paper": 0.48, "win_live": (2, 15), "es_orig": 0.39, "es_brk": 0.62, "near_ext": (115, 180),
@@ -298,14 +320,90 @@ def load_bars(day, sym, s3=None):
     return [v for t, (_s, v) in sorted(best.items()) if at(day, 9, 30) <= t < at(day, 16, 0)]
 
 
+def load_paper_orders(day, syms, s3=None):
+    """v1.1: raw/paper_order exit rows of `day` for the symbols `syms` -> {trade_id: [rows by post_epoch]}. Latest push
+    per (symbol, row id). Read only; a bad object is skipped."""
+    ws = _ws()
+    s3 = s3 or ws.client()
+    best = {}
+    for sym in sorted(set(syms)):
+        for page in s3.get_paginator("list_objects_v2").paginate(
+                Bucket=ws.BUCKET, Prefix="%s/paper_order/dt=%s/sym=%s/" % (ws.PREFIX, day, sym)):
+            for o in page.get("Contents", []) or []:
+                try:
+                    env = json.loads(s3.get_object(Bucket=ws.BUCKET, Key=o["Key"])["Body"].read())
+                except Exception:                                # noqa: BLE001 - a bad object is skipped
+                    continue
+                r = env.get("record")
+                if not isinstance(r, dict):
+                    continue
+                k = (str(env.get("symbol") or sym), r.get("id") if r.get("id") is not None else o["Key"])
+                stamp = str(env.get("pushed_at_utc") or "")
+                if k not in best or stamp >= best[k][0]:
+                    best[k] = (stamp, r)
+    return group_exits([r for _s, r in best.values()])
+
+
+def group_exits(rows):
+    """v1.1: paper_orders rows -> {trade_id: [exit rows sorted by post_epoch, id]} (entries and rows with no id dropped)."""
+    out = {}
+    for r in rows:
+        if str(r.get("kind") or "") != "exit" or not r.get("trade_id"):
+            continue
+        out.setdefault(str(r["trade_id"]), []).append(r)
+    for v in out.values():
+        v.sort(key=lambda r: (_f(r.get("post_epoch")) or 0.0, int(r.get("id") or 0)))
+    return out
+
+
+def exit_fill(rec, orders):
+    """v1.1 -> (exit_secs, exit_orders, exit_src) for one trade record and its paper_orders exit rows (see v1.1)."""
+    if not RK.is_paper(rec):
+        return None, None, "live"
+    if not orders:
+        return None, None, "no paper_orders"
+    posts = [p for p in (_f(r.get("post_epoch")) for r in orders) if p]
+    starts = posts[:1]
+    try:
+        if rec.get("exit_submit_ts"):
+            starts.append(ep_of(rec["exit_submit_ts"]))
+    except (TypeError, ValueError):
+        pass
+    end = None
+    for k in ("exit_fill_ts", None, "exit_time"):
+        if k is None:
+            f = [r for r in orders if int(r.get("filled") or 0) and _f(r.get("post_epoch"))]
+            if f:
+                end = _f(f[-1]["post_epoch"]) + (_f(f[-1].get("seconds_to_fill")) or 0.0)
+        elif rec.get(k):
+            try:
+                end = ep_of(rec[k])
+            except (TypeError, ValueError):
+                end = None
+        if end is not None:
+            break
+    secs = (end - min(starts)) if (starts and end is not None) else None
+    return (max(secs, 0.0) if secs is not None else None), len(orders), "paper_orders"
+
+
+def p90(xs):
+    """Nearest rank: the ceil(0.9 n)-th smallest; None when empty."""
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    k = -(-9 * len(xs) // 10)
+    return xs[k - 1]
+
+
 # ── one day ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 def _short(strategy):
     return dict(STRATS).get(strategy, strategy)
 
 
-def trade_rows(day, recs, bars_of, modes=None, now=None, risk=None):
+def trade_rows(day, recs, bars_of, modes=None, now=None, risk=None, exits=None):
     """recs: warehouse records (closed, exit on day); bars_of(sym) -> bars. -> (rows, left_out) as cash would have
-    traded (review_kit.split): PAPER_ON_CASH and AFTER_CAP rows are left out and counted."""
+    traded (review_kit.split): PAPER_ON_CASH and AFTER_CAP rows are left out and counted. v1.1: exits = {trade_id:
+    [paper_orders exit rows]} (load_paper_orders); None = not read (exit_src "not read" on paper trades)."""
     books = RK.split(recs, sym_key="symbol", modes=modes if modes is not None else RK.Modes())
     rows, left = [], {}
     cache, ers = {}, {}
@@ -321,13 +419,17 @@ def trade_rows(day, recs, bars_of, modes=None, now=None, risk=None):
         if sym not in ers:
             ers[sym] = session_er([x for x in cache[sym] if now is None or x[0] + 60 <= now], day)
         r_usd, r_src = risk_of(sym, ep_of(r["entry_time"]), risk)
+        if exits is None:
+            xs_, xo_, xsrc = (None, None, "not read") if RK.is_paper(r) else (None, None, "live")
+        else:
+            xs_, xo_, xsrc = exit_fill(r, exits.get(str(r.get("trade_id") or "")))
         rows.append(dict(date=day, box=sym, strategy=_short(r.get("strategy")),
                          mode="paper" if RK.is_paper(r) else "live", trade_id=str(r.get("trade_id") or ""),
                          pnl=s["pnl"], win=s["win"], es_orig=s["es_orig"], es_brk=s["es_brk"],
                          near_ext=s["near_ext"], c_share=s["c_share"], b_share=s["b_share"], xs_end=s["xs_end"],
                          full_move=s["full_move"], orb_w=s["orb_w"], note=s["note"], r_usd=r_usd,
                          r_mult=s["pnl"] / r_usd if r_usd else None, r_src=r_src, er=ers[sym],
-                         day_type=day_type(ers[sym])))
+                         day_type=day_type(ers[sym]), exit_secs=xs_, exit_orders=xo_, exit_src=xsrc))
     return rows, left
 
 
@@ -349,7 +451,15 @@ def agg(rows):
                 xs_end_med=_med([r["xs_end"] for r in rows]), pnl=sum(float(r["pnl"]) for r in rows),
                 n_live=sum(1 for r in rows if r["mode"] == "live"), n_paper=sum(1 for r in rows if r["mode"] == "paper"),
                 **r_agg(rows), n_trend=sum(1 for r in rows if r.get("day_type") == "trend"),
-                n_chop=sum(1 for r in rows if r.get("day_type") == "chop"))
+                n_chop=sum(1 for r in rows if r.get("day_type") == "chop"), **x_agg(rows))
+
+
+def x_agg(rows):
+    """v1.1: exit-to-fill seconds and exit order counts of the timed rows: n, median, p90."""
+    t = [r for r in rows if r.get("exit_secs") is not None]
+    o = [r.get("exit_orders") for r in rows if r.get("exit_orders") is not None]
+    return dict(n_exit_timed=len(t), exit_secs_med=_med([r["exit_secs"] for r in t]),
+                exit_secs_p90=p90([r["exit_secs"] for r in t]), exit_orders_med=_med(o), exit_orders_p90=p90(o))
 
 
 def _mean(xs):
@@ -402,7 +512,8 @@ def _line(day, box, st, a, note, dtype=""):
                      _c(a["es_orig_med"]), _c(a["es_brk_med"]), str(a["near_ext_n"]), _c(a["c_med"]), _c(a["b_med"]),
                      _c(a["xs_end_med"]), "%.2f" % a["pnl"], str(a["n_live"]), str(a["n_paper"]), _clean(note),
                      _c(a["avg_r"]), _c(a["avg_win_r"]), _c(a["avg_loss_r"]), _c(a["payoff"]), dtype,
-                     str(a["n_trend"]), str(a["n_chop"])])
+                     str(a["n_trend"]), str(a["n_chop"]), str(a["n_exit_timed"]), _c(a["exit_secs_med"], 3),
+                     _c(a["exit_secs_p90"], 3), _c(a["exit_orders_med"], 1), _c(a["exit_orders_p90"], 1)])
 
 
 def trade_lines(rows):
@@ -410,12 +521,35 @@ def trade_lines(rows):
                       str(r["win"]), _c(r["es_orig"], 6), _c(r["es_brk"], 6), _c(r["near_ext"]), _c(r["c_share"], 6),
                       _c(r["b_share"], 6), _c(r["xs_end"], 6), _c(r["full_move"], 6), _c(r["orb_w"], 6),
                       _clean(r["note"]), _c(r.get("r_usd"), 2), _c(r.get("r_mult"), 6), r.get("r_src") or "",
-                      _c(r.get("er"), 6), r.get("day_type") or ""]) for r in rows]
+                      _c(r.get("er"), 6), r.get("day_type") or "", _c(r.get("exit_secs"), 3),
+                      "" if r.get("exit_orders") is None else str(int(r["exit_orders"])), r.get("exit_src") or ""])
+            for r in rows]
+
+
+def _widen(path, old_hdr, new_hdr):
+    """v1.1: a v1.0 CSV (old_hdr) gets the appended columns blank on every row, in place (tmp + replace); any other
+    header is left for review_kit.upsert to refuse."""
+    if not os.path.exists(path):
+        return False
+    lines = open(path, encoding="utf-8").read().splitlines()
+    if not lines or lines[0] != old_hdr:
+        return False
+    pad = "," * (new_hdr.count(",") - old_hdr.count(","))
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(new_hdr + "\n")
+        for l in lines[1:]:
+            if l:
+                fh.write(l + pad + "\n")
+    os.replace(tmp, path)
+    return True
 
 
 def write(day, rows, left=None, root=None):
     root = root or reviews_dir()
     os.makedirs(root, exist_ok=True)
+    _widen(os.path.join(root, "scoreboard_trades.csv"), V10_TRADE_HDR, TRADE_HDR)
+    _widen(os.path.join(root, "scoreboard.csv"), V10_BOX_HDR, BOX_HDR)
     RK.upsert(os.path.join(root, "scoreboard_trades.csv"), day, TRADE_HDR, trade_lines(rows))
     RK.upsert(os.path.join(root, "scoreboard.csv"), day, BOX_HDR, box_lines(day, rows, left))
 
@@ -426,8 +560,10 @@ def run(day, write_csv=True, root=None, now=None):
     recs, _dropped = load_trades(day)
     ws = _ws()
     s3 = ws.client() if recs else None
+    psyms = {str(r.get("symbol") or "").upper() for r in recs if RK.is_paper(r)}
+    exits = load_paper_orders(day, psyms, s3=s3) if psyms else {}
     rows, left = trade_rows(day, recs, lambda sym: load_bars(day, sym, s3=s3), modes=RK.box_modes(day),
-                            now=now if now is not None else _time.time(), risk=risk_lines(day))
+                            now=now if now is not None else _time.time(), risk=risk_lines(day), exits=exits)
     if write_csv:
         write(day, rows, left, root)
     return rows, left
@@ -442,7 +578,7 @@ def read_trades(root=None):
     for r in csv.DictReader(open(p, encoding="utf-8", newline="")):
         d = dict(r)
         for k in ("pnl", "es_orig", "es_brk", "c_share", "b_share", "xs_end", "full_move", "orb_w", "r_usd", "r_mult",
-                  "er"):
+                  "er", "exit_secs", "exit_orders"):
             d[k] = _f(d.get(k))
         d["near_ext"] = None if d.get("near_ext") in (None, "") else int(float(d["near_ext"]))
         d["win"] = int(float(d.get("win") or 0))
@@ -575,6 +711,51 @@ def type_rows(day, root=None):
     return out
 
 
+EXIT_HEAD = ["Box", "Period", "Paper trades timed", "Exit to fill (median)", "Exit to fill (p90)", "Exit orders (median)",
+             "Exit orders (p90)", "Slowest exit"]
+
+
+def fmt_secs(v):
+    """v1.1: 0.6 s / 42 s / 14m18s."""
+    if v is None:
+        return "–"
+    if v < 10:
+        return "%.1f s" % v
+    if v < 60:
+        return "%.0f s" % v
+    m, s_ = divmod(int(round(v)), 60)
+    return "%dm%02ds" % (m, s_)
+
+
+def _n(v):
+    return "–" if v is None else ("%d" % v if float(v) == int(v) else "%.1f" % v)
+
+
+def exit_rows(day, root=None):
+    """v1.1 -> rows (header first): the paper exits' time from the exit decision to the fill and their order counts,
+    per box then FLEET, today and since 12-07 (paper trades with paper_orders rows). From the CSV; no S3."""
+    day = RK._day(day)
+    allr = [r for r in read_trades(root) if r.get("mode") == "paper"]
+    periods = [("today", [r for r in allr if r["date"] == day])]
+    if day >= SINCE:
+        periods.append(("since " + SINCE[5:], [r for r in allr if SINCE <= r["date"] <= day]))
+    out = [EXIT_HEAD]
+    for lab, rs in periods:
+        t = [r for r in rs if r.get("exit_secs") is not None]
+        for box in sorted({r["box"] for r in t}) + [FLEET]:
+            br = t if box == FLEET else [r for r in t if r["box"] == box]
+            if not br:
+                out.append([box, lab, "0", "–", "–", "–", "–", "–"])
+                continue
+            a = x_agg(br)
+            sl = max(br, key=lambda r: r["exit_secs"])
+            out.append([box, lab, str(a["n_exit_timed"]), fmt_secs(a["exit_secs_med"]), fmt_secs(a["exit_secs_p90"]),
+                        _n(a["exit_orders_med"]), _n(a["exit_orders_p90"]),
+                        "%s / %s order(s) (%s %s)" % (fmt_secs(sl["exit_secs"]), _n(sl.get("exit_orders")), sl["box"],
+                                                    sl["date"][5:])])
+    return out
+
+
 def render_md(day, root=None):
     day = RK._day(day)
     if day not in scored_days(root):
@@ -589,6 +770,9 @@ def render_md(day, root=None):
     if len(boxes) > 1:
         out += [md(boxes), ""]
     out += [md(type_rows(day, root)), ""]
+    out += [md(exit_rows(day, root)), ""]
+    out += ["Paper exit fills (OTV5 r181 paper_orders): exit to fill = from the exit decision (the first close posted) "
+            "to the fill booked; exit orders = the close orders the trade posted; p90 = nearest rank."]
     out += ["Day type: trend when the box-session efficiency ratio (5m bars, whole session) >= %.3f (ORB_TRAIL_L49's "
             "design median, frozen), else chop. R = the box's risk per trade (its risk=$ line); R multiple = P&L at "
             "the mark / R; target: average winner >= %.1fR." % (ER_THRESHOLD, TARGET_R)]

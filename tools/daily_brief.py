@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/daily_brief.py  v1.11  -  the post-trading-day brief (PDF) for any session.
+day_trader_pro/tools/daily_brief.py  v1.12  -  the post-trading-day brief (PDF) for any session.
+v1.12 2026-12-09  dtp r606 / SCORE.2 (REC-20261207-4) — THE SCOREBOARD BLOCK SHOWS THE PAPER EXIT FILLS. After the trend /
+      chop + R table: tools/scoreboard.py v1.1's exit_rows() (per box and FLEET, today and since 12-07: paper trades
+      timed, exit decision to fill median / p90, exit orders median / p90, the slowest exit) and one line saying what
+      the numbers are (OTV5 r181 paper_orders). Nothing else changes.
 v1.11 2026-12-08  dtp r604 / BRIEF.13 (REC-20261208-1) — EVERY FLEET SYMBOL GETS ITS CHART EVERY DAY, AND EVERY SYMBOL THAT
       DID NOT TRADE SAYS WHY. The operator, 2026-12-08: show the 5-minute chart for every fleet symbol every day "even when
       nothing traded, so I can judge whether we should have taken a trade", with a short plain-English "why no trade".
@@ -572,6 +576,7 @@ def table(data, widths, header=True, bold_last=False, align_right=()):
 SB_FLEET_W = (0.62, 0.78, 0.55, 0.32, 1.25, 0.6, 0.6, 0.62, 0.62, 0.6, 0.5)     # 7.06 in
 SB_BOX_W = (0.55, 0.65, 0.5, 0.45, 0.85, 0.8, 1.2, 0.95, 0.55, 0.85)              # 7.35 in
 SB_TYPE_W = (0.6, 0.7, 0.5, 0.3, 0.85, 0.6, 0.55, 0.55, 0.55, 0.9, 0.6, 0.45)     # 7.15 in
+SB_EXIT_W = (0.55, 0.75, 0.7, 0.85, 0.8, 0.8, 0.75, 1.9)                         # 7.10 in (v1.12)
 
 
 def scoreboard_block(day):
@@ -587,6 +592,10 @@ def scoreboard_block(day):
         if len(boxes) > 1:
             out += [Spacer(1, 3), table(boxes, [x * inch for x in SB_BOX_W])]
         out += [Spacer(1, 3), table(SB.type_rows(day), [x * inch for x in SB_TYPE_W])]
+        out += [Spacer(1, 3), table(SB.exit_rows(day), [x * inch for x in SB_EXIT_W])]     # v1.12 (SCORE.2)
+        out.append(P("Paper exit fills (OTV5 r181 paper_orders): exit to fill = from the exit decision (the first close "
+                     "posted) to the fill booked; exit orders = the close orders the trade posted; p90 = nearest rank.",
+                     "small"))
         out.append(P("Day type: trend when the box-session efficiency ratio (5m bars, whole session) >= %.3f "
                      "(ORB_TRAIL_L49's design median, frozen), else chop. R = the box's risk per trade (its risk=$ "
                      "line); R multiple = P&L at the mark / R; the operator's target: average winner >= %.1fR."

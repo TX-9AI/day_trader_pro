@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_scoreboard.py  v1.1
+day_trader_pro/tests/check_scoreboard.py  v1.2
+v1.2  2026-12-09  dtp r606 / SCORE.2 (REC-20261207-4; tools/scoreboard.py v1.1, daily_brief v1.12). SB10 wants daily_brief
+      v1.12. NEW (BORN RED on 54508cb, r604):
+  SB15 PAPER EXIT FILLS: a paper trade with 12-07 UNH's real shape (exit_submit_ts 14:47:03.930, 229 exit orders 2-4 s
+       apart, only the last filled, exit_fill_ts 15:01:22.177) -> exit_secs 858.247 (14m18s) and exit_orders 229 from
+       the exit rows of ITS trade_id only (another trade's exits and every entry row ignored); START is the earlier of
+       exit_submit_ts and the first post; no exit_fill_ts -> the filled order's post + seconds_to_fill; a paper trade
+       with no rows -> blank, "no paper_orders"; a live trade -> blank, "live"; exits not read -> "not read";
+       group_exits drops entries; p90 is nearest rank (10 values -> the 9th; 1 -> itself; [] -> None); the box and
+       FLEET rows of scoreboard.csv carry n_exit_timed / medians / p90; a v1.0 CSV pair (the old headers) is widened
+       in place and its old rows kept with the new columns blank; exit_rows() and render_md show per box and FLEET,
+       today and since 12-07, "14m18s" and "229"; daily_brief's scoreboard_block renders the exit table (brief venv)
 v1.1  2026-12-08  dtp r604 / BRIEF.13 (daily_brief v1.11: every fleet symbol's chart, why no trade). SB10 wants daily_brief
       v1.11. Same checks otherwise.
 v1.0  (SB11-SB14 added before the land, the operator 2026-12-04: trend / chop days,
@@ -60,7 +71,7 @@ ET = ZoneInfo("America/New_York")
 TMP = tempfile.mkdtemp(prefix="check_scoreboard.")
 os.environ["DTP_REVIEWS_DIR"] = os.path.join(TMP, "reviews_unused")
 FAILS = []
-ALL = ["SB%d" % i for i in range(1, 15)]
+ALL = ["SB%d" % i for i in range(1, 16)]
 L49 = os.environ.get("DTP_SCORE_L49", "/home/ubuntu/reviews/studies/ORB_TRAIL_L49_20261204")
 RAN = []
 
@@ -307,7 +318,7 @@ def main():
     try:
         src = read(os.path.join(TOOLS, "daily_brief.py"))
         i_sb, i_hl = src.find("st.extend(scoreboard_block(day))"), src.find('if notes.get("headline"):')
-        ok_src = "daily_brief.py  v1.11" in src and 0 < i_sb < i_hl and "def scoreboard_block(day):" in src
+        ok_src = "daily_brief.py  v1.12" in src and 0 < i_sb < i_hl and "def scoreboard_block(day):" in src
         r10 = os.path.join(TMP, "r10")
         rows, left = SB.trade_rows(day, [rec("QQQ", "RunawayContinuation", "long", 50.0, iso(day, 9, 43),
                                              iso(day, 10, 0, 30), 101.6)], lambda s: lb)
@@ -456,6 +467,111 @@ print(json.dumps([op["_pnl"], op["_open"], tot, cells.count("open")]))
            "open trade -> %s (pnl, open, day sum, 'open' cells); err %s" % (res, pr_.stderr[-300:]))
     except Exception as e:                                       # noqa: BLE001
         ck("SB14", False, "%s: %s" % (type(e).__name__, e))
+    sb15(day, lb)
+
+
+def unh_like(day, tid="UNH-T1"):
+    """12-07 UNH 8f874ac6's shape: decision 14:47:03.930 (09:47 ET), 229 exit orders, the last filled at +855.3 s,
+    booked at 15:01:22.177 UTC (+858.247 s)."""
+    t0 = datetime(2026, 12, 7, 9, 47, 3, 930319, tzinfo=ET).timestamp()
+    t0 += (at(day, 9, 47) - at("2026-12-07", 9, 47))
+    rows = [{"id": 1, "kind": "entry", "trade_id": None, "post_epoch": t0 - 250, "filled": 1, "seconds_to_fill": 0.1}]
+    for i in range(229):
+        rows.append({"id": i + 4, "kind": "exit", "trade_id": tid, "post_epoch": t0 + i * (854.234 / 228),
+                     "filled": 1 if i == 228 else 0, "seconds_to_fill": 1.095 if i == 228 else None})
+    rows.append({"id": 900, "kind": "exit", "trade_id": "OTHER", "post_epoch": t0 + 5, "filled": 1,
+                 "seconds_to_fill": 0.5})
+    sub = datetime.fromtimestamp(t0, ET).isoformat()
+    fill = datetime.fromtimestamp(t0 + 858.246972, ET).isoformat()
+    return rows, sub, fill, t0
+
+
+def sb15(day, lb):
+    try:
+        d7 = "2026-12-07"
+        orows, sub, fill, t0 = unh_like(d7)
+        ex = SB.group_exits(orows)
+        u = rec("UNH", "RunawayContinuation", "short", 0.0, iso(d7, 9, 42, 54), fill, 358.9, paper=1, tid="UNH-T1")
+        u.update(exit_submit_ts=sub, exit_fill_ts=fill)
+        no_fill_ts = dict(u)
+        no_fill_ts.pop("exit_fill_ts")
+        late_sub = dict(u, exit_submit_ts=datetime.fromtimestamp(t0 + 0.5, ET).isoformat())
+        a1 = SB.exit_fill(u, ex.get("UNH-T1"))
+        a2 = SB.exit_fill(no_fill_ts, ex.get("UNH-T1"))
+        a3 = SB.exit_fill(late_sub, ex.get("UNH-T1"))
+        a4 = SB.exit_fill(dict(u, trade_id="NONE"), ex.get("NONE"))
+        a5 = SB.exit_fill(dict(u, paper_trade=0), ex.get("UNH-T1"))
+        ok_f = (abs(a1[0] - 858.247) < 0.01 and a1[1:] == (229, "paper_orders")
+                and abs(a2[0] - (854.234 + 1.095)) < 0.01 and abs(a3[0] - 858.247) < 0.01
+                and a4 == (None, None, "no paper_orders") and a5 == (None, None, "live")
+                and sorted(ex) == ["OTHER", "UNH-T1"] and len(ex["UNH-T1"]) == 229
+                and SB.p90(list(range(1, 11))) == 9 and SB.p90([7.0]) == 7.0 and SB.p90([]) is None
+                and SB.fmt_secs(a1[0]) == "14m18s" and SB.fmt_secs(4.02) == "4.0 s")
+        # a v1.0 CSV pair widened in place, the old rows kept
+        r15 = os.path.join(TMP, "r15")
+        os.makedirs(r15)
+        old_tr = "2026-12-05,QQQ,Runaway,live,x1,10.00,1" + "," * 14
+        old_bx = "2026-12-05,FLEET,Runaway,LIVE,1,1,1.0000" + "," * 18
+        with open(os.path.join(r15, "scoreboard_trades.csv"), "w") as fh:
+            fh.write(SB.V10_TRADE_HDR + "\n" + old_tr + "\n")
+        with open(os.path.join(r15, "scoreboard.csv"), "w") as fh:
+            fh.write(SB.V10_BOX_HDR + "\n" + old_bx + "\n")
+        n7 = rec("NFLX", "RunawayContinuation", "long", -14.0, iso(d7, 10, 8, 33), iso(d7, 10, 14, 11), 59.1, paper=1,
+                 tid="N7")
+        n7.update(exit_submit_ts=iso(d7, 10, 14, 4), exit_fill_ts=iso(d7, 10, 14, 11))
+        ex["N7"] = [{"id": 1, "kind": "exit", "trade_id": "N7", "post_epoch": at(d7, 10, 14) + 4.5 + i, "filled": 0}
+                    for i in range(3)]
+        lv = rec("QQQ", "RunawayContinuation", "long", 50.0, iso(d7, 9, 43), iso(d7, 10, 0, 30), 101.6, paper=0)
+        rows, left = SB.trade_rows(d7, [u, n7, lv], lambda s: long_path(d7), exits=ex)
+        SB.write(d7, rows, left, r15)
+        tr = read(os.path.join(r15, "scoreboard_trades.csv")).splitlines()
+        bx = read(os.path.join(r15, "scoreboard.csv")).splitlines()
+        nr, _l = SB.trade_rows(d7, [u], lambda s: long_path(d7))
+        widened = (tr[0] == SB.TRADE_HDR and bx[0] == SB.BOX_HDR and (old_tr + ",,,") in tr
+                   and (old_bx + ",,,,,") in bx)
+        byk = {(l.split(",")[1], l.split(",")[2]): dict(zip(SB.SCORE_COLS, l.split(","))) for l in bx[1:]
+               if l.startswith(d7)}
+        tk = {l.split(",")[1]: dict(zip(SB.SCORE_TRADE_COLS, l.split(","))) for l in tr[1:] if l.startswith(d7)}
+        ok_rows = (tk["UNH"]["exit_secs"] == "858.247" and tk["UNH"]["exit_orders"] == "229"
+                   and tk["UNH"]["exit_src"] == "paper_orders" and tk["QQQ"]["exit_src"] == "live"
+                   and tk["QQQ"]["exit_secs"] == "" and byk[("UNH", "Runaway")]["exit_secs_med"] == "858.247"
+                   and byk[("FLEET", "Runaway")]["n_exit_timed"] == "2"
+                   and byk[("FLEET", "Runaway")]["exit_orders_p90"] == "229"
+                   and nr[0]["exit_src"] == "not read" and nr[0]["exit_secs"] is None)
+        xr = SB.exit_rows("2026-12-08", r15)
+        xk = {(x[0], x[1]): x for x in xr[1:]}
+        md = SB.render_md(d7, r15)
+        ok_tab = (xr[0] == SB.EXIT_HEAD and xk.get(("UNH", "since 12-07"), [None] * 8)[3] == "14m18s"
+                  and xk[("FLEET", "since 12-07")][2] == "2" and xk[("FLEET", "since 12-07")][6] == "229"
+                  and xk[("FLEET", "today")][2] == "0"
+                  and "14m18s / 229 order(s) (UNH 12-07)" in xk[("FLEET", "since 12-07")][7]
+                  and "| UNH | today | 1 | 14m18s | 14m18s | 229 | 229 |" in md
+                  and "Paper exit fills (OTV5 r181 paper_orders)" in md)
+        ok_brief, out15 = False, ""
+        if os.path.exists(BRIEF_PY):
+            script = os.path.join(TMP, "sb15.py")
+            with open(script, "w") as fh:
+                fh.write("import sys, json\nsys.path.insert(0, %r)\nimport daily_brief as DB\n"
+                         "a = DB.scoreboard_block(%r)\n"
+                         "cells = [getattr(c, 'text', '') for x in a if hasattr(x, '_cellvalues') "
+                         "for row in x._cellvalues for c in row]\n"
+                         "txt = ' '.join(getattr(x, 'text', '') or '' for x in a)\n"
+                         "print(json.dumps(['14m18s' in cells, 'Exit orders (median)' in cells, "
+                         "'NOT MEASURED' in txt, 'paper_orders' in txt]))\n" % (TOOLS, d7))
+            pr_ = subprocess.run([BRIEF_PY, script], capture_output=True, text=True, timeout=300,
+                                 env=dict(os.environ, DTP_REVIEWS_DIR=r15, MPLCONFIGDIR=os.path.join(TMP, "mpl")),
+                                 cwd=TMP)
+            res = json.loads(pr_.stdout.strip().splitlines()[-1]) if pr_.returncode == 0 and pr_.stdout.strip() else None
+            ok_brief = res == [True, True, False, True]
+            out15 = "%s %s" % (res, pr_.stderr[-300:])
+        else:
+            out15 = "brief venv %s missing" % BRIEF_PY
+        ck("SB15", ok_f and widened and ok_rows and ok_tab and ok_brief,
+           "fill %s / %s / %s / %s / %s; widened %s; rows %s; table %s; brief %s" % (
+               a1, a2, a3, a4, a5, widened, ok_rows, ok_tab, out15))
+    except Exception as e:                                       # noqa: BLE001
+        import traceback
+        ck("SB15", False, "%s: %s %s" % (type(e).__name__, e, traceback.format_exc()[-400:]))
 
 
 def finish():
