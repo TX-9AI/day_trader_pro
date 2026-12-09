@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_daily_recap.py  v1.15
+day_trader_pro/tests/check_daily_recap.py  v1.16
+v1.16 2026-12-09  dtp r608 / SEAL.1 (daily_recap v1.10, the prompt v1.12: the recap's code picks each proposal's sealed
+      span; pinned by tests/check_seal_span.py S1-S6). R23 wants the prompt v1.12. Same checks otherwise.
 v1.15 2026-12-09  dtp r606 / SCORE.2 (daily_brief v1.12: the scoreboard block shows the paper exit fills; pinned by
       tests/check_scoreboard.py SB10 / SB15). R11 wants daily_brief v1.12. Same checks otherwise.
 v1.14 2026-12-08  dtp r604 / BRIEF.13 (daily_brief v1.11: every fleet symbol's chart and why no trade; pinned by
@@ -971,7 +973,7 @@ ck("R23", bool(_rf) and "Fires that booked no trade" in _c15 and any("NOT READ" 
    and "NVDA LiquidityHunt long: 1 fire(s) 10:29:48-10:29:48, none traded; no fill x1" in _j23
    and _j23.count("no fill") == 2 and _j23.count("no fill x") == 1
    and 'write "no fill" ONLY where the block says "no fill"' in _pr23
-   and "A FIRE THAT DID NOT TRADE IS A REFUSAL, NOT A FILL FAILURE" in _pr23 and "daily_recap.prompt v1.11" in _pr23,
+   and "A FIRE THAT DID NOT TRADE IS A REFUSAL, NOT A FILL FAILURE" in _pr23 and "daily_recap.prompt v1.12" in _pr23,
    "refusal block: %s" % (_r23[1:] or _nr23))
 
 # ── R24 (v1.7): SPX $5,000 again from 2026-11-24, $4,200 on 2026-11-23 only ─────────────────────────────────────────

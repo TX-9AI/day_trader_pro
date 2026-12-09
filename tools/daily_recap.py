@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/daily_recap.py  v1.9
+day_trader_pro/tools/daily_recap.py  v1.10
+v1.10 2026-12-09  dtp r608 / SEAL.1 (REC-20261208-8, operator-approved 2026-12-09) — A NEW ITEM'S SEALED SPAN IS
+      PICKED BY CODE: AN UNUSED PAST SPAN, ELSE A FORWARD WINDOW STARTING TOMORROW, NEVER A FAR-FUTURE ONE. The session
+      wrote each proposal's sealed days as free text under "sealed days that NO prior study in the queue has used,
+      normally forward sessions after DAY"; every new item had to clear the earlier items' FORWARD spans, so they walked
+      forward a block at a time (WS.46 2027-02-08 .. WS.54 2028-07-03..08-25, WS.55 2028-08-28..10-20, WS.56 / WS.57
+      resolved by their agents to 2028-10-23.. and 2028-12-18..2029-02-09): every blind read n=0, every item forwarded
+      about two years. Now (1) render writes "- Sealed span: <a>..<b> (...)" after the Days line from
+      tools/seal_span.pick (the latest run of the proposal's "sealed_sessions" consecutive past sessions, default 10,
+      3..30, in 2026-10-26..the session before DAY that no queue item has sealed; else FORWARD, the next N sessions from
+      the trading day after DAY, saying so); append picks each accepted proposal in turn against the queue as it grows,
+      so two proposals of one day never share a past span. (2) validate refuses a proposal whose "days" or "blind"
+      names a date after the trading day after DAY ("a sealed span in the future"). The prompt v1.12 asks for
+      "sealed_sessions" and no sealed dates. Gate tests/check_seal_span.py S1-S6.
 v1.9  2026-11-29  dtp r588 / R1 of the Saturday brief 2026-11-28 (the operator, 2026-11-28: "The Sunday work list &
       briefing recommendations are a yes") — LEAD_STUDY_RX accepts a dotted queue id: L-20's source_study
       WS.14_20261123 resolved to no folder (the recap's "no forward summary yet", the Saturday brief's "no study
@@ -168,6 +181,7 @@ import study_dispatch as SD   # noqa: E402  (parse_queue: the dispatcher's own r
 import cash_books as CB       # noqa: E402  (v1.2: the one C1-C4 scorer)
 import runaway_watch as RW    # noqa: E402  (v1.3: the one Runaway equity watch scorer)
 import review_kit as RK       # noqa: E402  (v1.5: book_of, the one as-cash rule)
+import seal_span              # noqa: E402  (v1.10: the one sealed-span picker)
 
 ET = ZoneInfo("America/New_York")
 HOME = os.path.expanduser("~")
@@ -697,6 +711,25 @@ def proposal_problems(p):
     return out
 
 
+ISO_RX = re.compile(r"\b(20\d\d)-(\d\d)-(\d\d)\b")
+
+
+def future_dates(p, day):
+    """v1.10: -> the ISO dates in a proposal's "days" / "blind" that fall after the trading day after DAY."""
+    if not day:
+        return []
+    tomorrow = seal_span.next_session(date.fromisoformat(str(day)))
+    out = []
+    for m in ISO_RX.finditer(_txt({k: p.get(k) for k in ("days", "blind")})):
+        try:
+            d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        if d > tomorrow and d.isoformat() not in out:
+            out.append(d.isoformat())
+    return out
+
+
 def is_priority(p):
     v, _why = setup_names(p) if isinstance(p, dict) else ("", "")
     return bool(v) and any(x.strip() in PRIORITY_NAMES for x in v.split(","))
@@ -722,6 +755,11 @@ def validate(notes, queue_text=None, day=None):
         r = proposal_problems(p) if isinstance(p, dict) else ["not an object"]
         if half:                                   # v1.3: a half day is a non-trading day; nothing is queued from it
             r = [HALF_DAY_REFUSAL] + r
+        fut = future_dates(p, day) if isinstance(p, dict) else []
+        if fut:                                    # v1.10: the code picks the seal; a far-future one is refused
+            r = r + ["a sealed span in the future (%s, after the next session): the recap's code picks the sealed "
+                     "span (an unused past span, else the sessions from tomorrow); write sealed_sessions, no dates"
+                     % ", ".join(fut[:3])]
         if not r and queue_text:
             d = dup_of(p.get("title"), queue_text, marker(day, i) if day else None)
             if d:
@@ -801,7 +839,8 @@ def marker(day, i):
     return "(daily recap %s, P%d)" % (day, i + 1)
 
 
-def render(ws, day, i, p):
+def render(ws, day, i, p, queue_text=""):
+    """v1.10: queue_text is the queue as it stands before this item (the sealed-span picker's used days)."""
     title = re.sub(r"\s+", " ", str(p["title"]).strip())
     lines = ["### WS.%d — %s" % (ws, title),
              "- Status: OPEN (added %s by the daily recap; freeze the rule in FROZEN.json before any sealed day is "
@@ -812,6 +851,8 @@ def render(ws, day, i, p):
         if k == "outcome" and "log-only" not in v.lower():
             v = v.rstrip(".") + ". Never log-only."
         lines.append("- %s: %s" % (lab, v))
+        if k == "days":                            # v1.10: the seal of record, picked here, never by the session
+            lines.append("- " + seal_span.pick(queue_text, day, p.get("sealed_sessions"))["line"])
         if k == "pass_bar":
             lines.append("- Basis (HOW 3b): at the mark, the ladder's fill (mark or better); fees beside EV, never in "
                          "it; OTV4TEST rows filtered out (OTV5 tests/warehouse_source.mainline()).")
@@ -839,7 +880,12 @@ def append(text, day, notes):
     before = SD.parse_queue(text)
     n0 = next_ws_id(text)
     ids = {i: "WS.%d" % (n0 + k) for k, i in enumerate(want)}
-    block = "\n".join(render(n0 + k, day, i, props[i]) for k, i in enumerate(want))
+    blocks, grown = [], text
+    for k, i in enumerate(want):                   # v1.10: each pick sees the spans the earlier ones took
+        b = render(n0 + k, day, i, props[i], grown)
+        blocks.append(b)
+        grown += "\n" + b
+    block = "\n".join(blocks)
     cut = text.find("\n## DONE")
     if cut < 0:
         new = text.rstrip("\n") + "\n\n" + block

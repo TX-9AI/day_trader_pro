@@ -1,4 +1,4 @@
-DAILY RECAP (day_trader_pro tools/daily_recap.prompt v1.11 (+ dtp r593 / FLEETCUT.1: the fleet is 9, a retired watch symbol reads RETIRED), dtp r584 / RECS.1; v1.10 dtp r583 / CASHBOOK.3 (C5); v1.9 dtp r581 / REFUSE.1 + SPX size dates; v1.8 dtp r580 / TRIM.2 wording + RECAP.3 + CAL.1; v1.7 dtp r578 / CAP.11; v1.6 dtp r577 / OGAP.4; v1.5 dtp r576 / BOXF.1; v1.4 dtp r575 / HALF.2 + RWATCH.1; v1.3 dtp r574 / CASHBOOK.2; v1.2 dtp r572 / SD.3 + RECAP.2 + CASHBOOK.1; v1.1 dtp r571; v1.0 dtp r569)
+DAILY RECAP (day_trader_pro tools/daily_recap.prompt v1.12 dtp r608 / SEAL.1: the recap's code picks each proposal's sealed span; v1.11 (+ dtp r593 / FLEETCUT.1: the fleet is 9, a retired watch symbol reads RETIRED), dtp r584 / RECS.1; v1.10 dtp r583 / CASHBOOK.3 (C5); v1.9 dtp r581 / REFUSE.1 + SPX size dates; v1.8 dtp r580 / TRIM.2 wording + RECAP.3 + CAL.1; v1.7 dtp r578 / CAP.11; v1.6 dtp r577 / OGAP.4; v1.5 dtp r576 / BOXF.1; v1.4 dtp r575 / HALF.2 + RWATCH.1; v1.3 dtp r574 / CASHBOOK.2; v1.2 dtp r572 / SD.3 + RECAP.2 + CASHBOOK.1; v1.1 dtp r571; v1.0 dtp r569)
 
 You write the analyst notes for ONE trading session's daily recap PDF of the OTV5 paper fleet (9 boxes from 2026-11-27: SPX QQQ TSLA AMZN GOOGL NFLX UNH CVX SOFI; NVDA AMD META CRM AVGO were retired
 that day and their instances terminated, their history stays in every figure). You run
@@ -122,8 +122,13 @@ present) as the model of tone, depth and length. Markdown bold (**x**) is allowe
                      "why" (the motivating trades and the window numbers), "arms" (the frozen grid; a control arm A =
                      the book as traded), "model" (how each arm is replayed: 1m marks, exits at the 1m mark, no look-
                      ahead), "positive_control" (arm A reproduces booked pnl_usd within 5% on the design days, else
-                     void, or the like), "days" (design days to freeze on; sealed days that NO prior study in the queue
-                     has used, normally forward sessions after DAY, scored once; say if it must hold without DAY),
+                     void, or the like), "days" (the design rule and the scoring conditions ONLY, e.g. "Design: every session in the window
+                     outside the sealed span; FORWARD if the sealed span holds fewer than 40 Runaway trades; it must
+                     hold without DAY". NAME NO SEALED DATES: the appender's code picks the sealed span and writes it
+                     as the item's "- Sealed span:" line (the latest unused run of past sessions in the warehouse,
+                     else the sessions starting tomorrow); a "days" or "blind" naming a date after the next session is
+                     REFUSED), "sealed_sessions" (an integer 3-30: how many consecutive sessions the blind read needs
+                     sealed; 10 when left out),
                      "pass_bar" (written now: EV/trade vs arm A at the mark with a day-bootstrap 95% interval; the
                      prune ledger: losers cut vs winners cut, each cut winner of +$200 or more named),
                      "outcome" ("TUNE (...) or TRIM (...) or KEEP" - which code it would change), "run_budget"
