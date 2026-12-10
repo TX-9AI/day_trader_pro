@@ -1,6 +1,35 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/study_dispatch.py  v1.10
+day_trader_pro/tools/study_dispatch.py  v1.11
+v1.11 2026-12-09  dtp r609 / SD.6 (REC-20261209-7, operator-approved 2026-12-09) — THE FORWARD BLIND READ. Nothing
+      scored a completed FORWARD seal: the dispatcher ran OPEN items only, and a manual flip back to OPEN would go
+      through the full HOW (a new SEAL, a new FROZEN.json), so the agent could re-design. WS.46..WS.57 are re-sealed
+      FORWARD 2026-12-10..2026-12-23 and nothing would have read them at the 12-23 close. Now every `run` (the same
+      nightly / Friday timer, tools/friday_studies.sh; no unit change) first selects the DUE forward items: Status
+      "FORWARD to ..." and a "- Sealed span: FORWARD a..b" line (the last one) whose b is on or before today and in
+      the warehouse (ops.in_warehouse(b): an object under raw/candles/dt=b/, read with control's own read-only role).
+      Per due item (due_blind_items, blind_precheck), BEFORE any box is taken: the item's frozen folder (the
+      studies/<ID>_<date> its text names whose SEAL carries FROZEN_SHA256) must hold SEAL.txt == SEAL.control.txt
+      byte for byte, FROZEN.json == FROZEN.control.json, sha256(FROZEN.control.json) == SEAL's FROZEN_SHA256 line,
+      a FROZEN.ack naming that sha, and SEAL's "SPAN FORWARD a..b" == the queue's span. Any mismatch REFUSES the
+      item (state "REFUSED (...)", NOT MEASURED, a critical push through morning_check.deliver; the queue is not
+      touched). A due item runs first, on a box, like any item, with a BLIND kit (build_blind_kit): work/ holds ONLY
+      the existing SEAL.txt, FROZEN.json and FROZEN.ack, read-only (no new SEAL is written, make_seal is never
+      called for it); ctx/ the frozen folder's own code + README (its blind.py where one exists) and the shared
+      tools, read-only; no queue file, no HOW block. The brief (BLIND_BRIEF) says: score the frozen finalist against
+      arm A on the sealed sessions a..b only, with the item's pass bar and positive control; never write FROZEN.json,
+      no design, no tuning, no past window; a pass bar minimum count not met -> "SHORT". Accepted only if
+      (validate_blind): the SEAL and FROZEN.json that come back are the shipped bytes; RESULT.json was first seen on
+      control after the span's close (b 16:00 ET) and after the launch; verdict PASS / FAIL / SHORT (FORWARD, or
+      anything else, is a re-design path and is refused); "sessions_scored" is non-empty and inside a..b. Then
+      (blind_close): PASS / FAIL -> DONE <date> — <verdict>, <outcome> as today; SHORT under 30 sessions -> the span
+      grows by the next 10 sessions (seal_span.extend_forward; cumulative, cap seal_span.MAX_SESSIONS = 30), the
+      queue's "- Sealed span:" line is replaced, Status "FORWARD to <new end>", a dated Note, the old SEAL.txt /
+      SEAL.control.txt renamed *.superseded_<YYYYMMDD> and a new pair written (make_forward_seal: FROZEN_SHA256
+      pinned, SPAN FORWARD a..<new end>), read-only, a status.txt line; SHORT at 30 -> DONE <date> — UNDERPOWERED,
+      KEEP. RESULT.json is written in the existing format (RESULT_KEYS; window_ev / window_ci copied from the
+      frozen folder's own RESULT.json when the blind read leaves them out) plus mode "forward_blind_read", span,
+      frozen_sha256. Never routed to OTVpro. Gate: tests/check_study_dispatch.py v1.10 FB1-FB8 (red on 050ea78).
 v1.10 2026-11-24  dtp r582 / SD.5 — EVERY ITEM GETS THE SHARED STUDY TOOLS. The kit shipped a prior study folder only
       when the item's own text named it (`studies/<name>` or a backticked `<name>_<dddd>`): WS.14 named the pricer
       folder on its Data line and got it; WS.33 (11-23) did not, rebuilt a weaker pricer on the box and went
@@ -198,6 +227,10 @@ SHARED_CTX = (
 CTX_SKIP_DIRS = ("__pycache__", "cache", "ws1415_cache", "tape")   # v1.10: data caches never ship
 RESULT_KEYS = ("n", "ev", "ci", "window_ev", "window_ci", "verdict", "outcome")
 NIGHTLY_MAX_PARALLEL = 3                  # v1.8: agents at once on a weeknight. A constant, never a knob (2026-11-15)
+BLIND_EXTEND = 10                         # v1.11: sessions added to a SHORT forward seal at a time (cap: seal_span.MAX_SESSIONS)
+BLIND_VERDICTS = ("PASS", "FAIL", "SHORT")
+BLIND_RESULT_KEYS = ("n", "ev", "ci", "verdict", "outcome", "sessions_scored")
+SPAN_CLOSE = (16, 0)                      # a sealed session is closed at 16:00 ET (half days are no sessions)
 # v1.8: the names a `- Setup:` line may carry, exactly as written -> the strategy they mean. `fleet` = no one setup.
 SETUP_NAMES = {"PARK": "PARK", "Runaway": "RunawayContinuation", "RunawayContinuation": "RunawayContinuation",
                "Hunt": "LiquidityHunt", "LiquidityHunt": "LiquidityHunt", "OGAP": "OGAP", "fleet": "fleet"}
@@ -464,6 +497,23 @@ class RealOps:
     def sleep(self, s):
         time.sleep(s)
 
+    def in_warehouse(self, day):
+        """v1.11: the session DAY is in the warehouse (an object under raw/candles/dt=DAY/; control's read-only role)."""
+        try:
+            import boto3
+            r = boto3.client("s3").list_objects_v2(Bucket=self.bucket, Prefix=f"raw/candles/dt={day}/", MaxKeys=1)
+            return int(r.get("KeyCount", 0)) > 0
+        except Exception:                              # unreadable: wait for the next night, never score blind
+            return False
+
+    def alert(self, kind, text):
+        """v1.11: a push through control's alert router (morning_check.deliver; direct Telegram when it is down)."""
+        tools = os.path.join(DTP, "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import morning_check
+        return morning_check.deliver(kind, text)
+
 
 # ── what runs on the box ────────────────────────────────────────────────────────────────────────────────────
 RUNNER = r'''#!/bin/bash
@@ -695,6 +745,246 @@ def validate(dest, seal_sha, proof=None):
     return True, "ok", res
 
 
+# ── v1.11 (SD.6): the forward blind read ────────────────────────────────────────────────────────────────────
+def _seal_span_mod():
+    tools = os.path.dirname(os.path.abspath(__file__))
+    for p in (DTP, tools):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import seal_span
+    return seal_span
+
+
+_SPAN_LINE = re.compile(r"^- Sealed span: FORWARD (\d{4}-\d\d-\d\d)\.\.(\d{4}-\d\d-\d\d)\b.*$", re.M)
+_SEAL_SPAN = re.compile(r"^SPAN FORWARD (\d{4}-\d\d-\d\d)\.\.(\d{4}-\d\d-\d\d)\b", re.M)
+_SEAL_FROZEN = re.compile(r"^FROZEN_SHA256 ([0-9a-f]{64})\b", re.M)
+
+
+def forward_span(item_text):
+    """-> (a, b) from the item's LAST "- Sealed span: FORWARD a..b" line, or None."""
+    got = _SPAN_LINE.findall(item_text or "")
+    return got[-1] if got else None
+
+
+def seal_fields(seal_text):
+    """-> {frozen_sha, span: (a, b) | None} from a forward SEAL's FROZEN_SHA256 and SPAN lines."""
+    f = _SEAL_FROZEN.search(seal_text or "")
+    sp = _SEAL_SPAN.search(seal_text or "")
+    return {"frozen_sha": f.group(1) if f else None, "span": (sp.group(1), sp.group(2)) if sp else None}
+
+
+def frozen_folder(item, studies=None):
+    """The item's frozen study folder: a studies/<ID>_<date> its text names whose SEAL.txt carries FROZEN_SHA256
+    (the latest by name when several do), else None."""
+    studies = studies or STUDIES
+    names = set(re.findall(r"/studies/(" + re.escape(item["id"]) + r"_\d{8})\b", item.get("text") or ""))
+    good = []
+    for n in sorted(names):
+        sp = os.path.join(studies, n, "SEAL.txt")
+        try:
+            if seal_fields(open(sp, encoding="utf-8").read())["frozen_sha"]:
+                good.append(os.path.join(studies, n))
+        except OSError:
+            continue
+    return good[-1] if good else None
+
+
+def span_close(b):
+    """The ET moment the span's last session closes."""
+    d = datetime.strptime(b, "%Y-%m-%d")
+    return d.replace(hour=SPAN_CLOSE[0], minute=SPAN_CLOSE[1], tzinfo=ET)
+
+
+def due_blind_items(items, today, in_warehouse=None):
+    """-> (due, waiting). due: FORWARD items whose last "- Sealed span: FORWARD a..b" ends on or before TODAY with b in
+    the warehouse, each a copy with blind={a, b}; waiting: [(id, why)] for spans ended but not in the warehouse yet."""
+    due, waiting = [], []
+    for it in items:
+        if not it["status"].upper().startswith("FORWARD"):
+            continue
+        sp = forward_span(it["text"])
+        if not sp or sp[1] > str(today):
+            continue
+        if in_warehouse is not None and not in_warehouse(sp[1]):
+            waiting.append((it["id"], f"the span's last session {sp[1]} is not in the warehouse yet"))
+            continue
+        x = dict(it)
+        x["blind"] = {"start": sp[0], "end": sp[1]}
+        x["depends"] = []                              # its dependencies closed before it was frozen
+        due.append(x)
+    return due, waiting
+
+
+def blind_precheck(folder, span):
+    """-> (ok, why, info{seal_sha, frozen_sha}). The frozen folder's seal and finalist are exactly what was sealed."""
+    if not folder or not os.path.isdir(folder):
+        return False, "no frozen study folder (no studies/<ID>_<date> with a FROZEN_SHA256 seal)", {}
+    p = {k: os.path.join(folder, k) for k in ("SEAL.txt", "SEAL.control.txt", "FROZEN.json", "FROZEN.control.json",
+                                               "FROZEN.ack")}
+    for k in p:
+        if not os.path.exists(p[k]):
+            return False, f"{k} missing in {folder}", {}
+    if open(p["SEAL.txt"], "rb").read() != open(p["SEAL.control.txt"], "rb").read():
+        return False, "SEAL.txt differs from SEAL.control.txt", {}
+    if open(p["FROZEN.json"], "rb").read() != open(p["FROZEN.control.json"], "rb").read():
+        return False, "FROZEN.json differs from FROZEN.control.json", {}
+    sf = seal_fields(open(p["SEAL.control.txt"], encoding="utf-8").read())
+    fsha = file_sha(p["FROZEN.control.json"])
+    if not sf["frozen_sha"]:
+        return False, "the SEAL carries no FROZEN_SHA256 line", {}
+    if fsha != sf["frozen_sha"]:
+        return False, f"FROZEN sha {fsha[:12]} differs from the seal's FROZEN_SHA256 {sf['frozen_sha'][:12]}", {}
+    if fsha not in open(p["FROZEN.ack"], encoding="utf-8").read():
+        return False, "FROZEN.ack does not name the frozen sha", {}
+    if sf["span"] != (span["start"], span["end"]):
+        return False, (f"the SEAL's SPAN {sf['span']} differs from the queue's Sealed span "
+                       f"{span['start']}..{span['end']}"), {}
+    return True, "ok", {"seal_sha": file_sha(p["SEAL.control.txt"]), "frozen_sha": fsha}
+
+
+BLIND_BRIEF = """You are a study-only research agent recruited onto one of Vertigo Capital's trading boxes for ONE FORWARD
+BLIND READ (run {run_id}). Nobody is watching and nobody can answer a question. Score, write the files, then stop.
+
+THIS IS NOT A STUDY. The design is finished and frozen. In {work} you have, READ-ONLY: SEAL.txt (the item as sealed,
+its pass bar, its sealed span), FROZEN.json (the frozen finalist, written before the seal) and FROZEN.ack (control's
+receipt of FROZEN.json's hash). Never edit, move, rewrite or re-create any of the three. The frozen folder's own
+code is read-only in ../ctx/studies/{folder} (use its blind / replay script where one exists; copy it into {work}
+to run it).{shared}
+
+DO EXACTLY THIS:
+- Score the frozen finalist in FROZEN.json against arm A (the book as traded) on the sealed sessions
+  {start}..{end} ONLY ({n_sessions} sessions: {sessions}). No other day: no design day, no past window, no re-score.
+- Use the item's pass bar and positive control exactly as SEAL.txt writes them. No new arm, no tuning, no threshold
+  change, no re-design, no FROZEN.json. A crash fix (never a rule change) is appended to AMENDMENTS.txt.
+- If the pass bar names a minimum count (n, trades, exits, refusals, skips) and the sealed sessions hold fewer, the
+  verdict is "SHORT" (say which count and how many in "short_of"); control extends the seal, never you.
+
+RULES (the operator's; not negotiable):
+- READ ONLY outside your directory. No git, no systemctl, no sudo, no config or service changes, no edits to any
+  file under {box_repo}. Never write to S3. Never print or copy a token, credential or environment block.
+- Data: the S3 warehouse (bucket {bucket}) read with this box's own role, via {box_venv_bin}/python and boto3,
+  TastyTrade data only; no yfinance, no TastyTrade calls. Missing data goes in "data_gaps".
+- Filter the OTV4TEST fleet's rows out: sys.path.insert(0, "{box_repo}/tests"); from warehouse_source import mainline.
+- Stream; this box has little memory; nice -n 10 for long runs. Fees BESIDE EV, never inside it. Say n every time.
+- You have about {minutes} minutes. If you cannot finish, write RESULT.json with "verdict": "INCOMPLETE".
+
+WRITE in {work}: README.md (short: what was scored, data, caveats), AMENDMENTS.txt only if needed, and LAST
+RESULT.json:
+  {{"id": "{item_id}", "n": <sealed n>, "ev": <sealed EV of the bar's metric>, "ci": [lo, hi],
+   "sessions_scored": ["YYYY-MM-DD", ...] (only days inside {start}..{end}), "fees_per_trade": <beside EV>,
+   "verdict": "PASS"|"FAIL"|"SHORT"|"INCOMPLETE", "outcome": "TUNE"|"TRIM"|"KEEP"|"NONE",
+   "short_of": "<the minimum count and what the sealed sessions held, or empty>",
+   "positive_control": <what it reproduced>, "one_line": "<one plain sentence>",
+   "recommendation": "<the TUNE change or the KEEP, for the operator's yes>", "data_gaps": [..]}}
+
+THE ITEM'S RECORD (the seal, as shipped):
+{seal}
+"""
+
+
+def build_blind_brief(item, folder, run_id, bucket, minutes, work, seal_text, shared=()):
+    ss = _seal_span_mod()
+    b = item["blind"]
+    sess = ss.sessions_between(b["start"], b["end"])
+    return BLIND_BRIEF.format(run_id=run_id, work=work, folder=os.path.basename(folder.rstrip("/")),
+                              shared=("\n" + shared_note(shared).rstrip()) if shared else "",
+                              start=b["start"], end=b["end"], n_sessions=len(sess), sessions=", ".join(sess),
+                              box_repo=BOX_REPO, box_venv_bin=BOX_VENV_BIN, minutes=minutes, item_id=item["id"],
+                              bucket=bucket or "(config.WAREHOUSE_BUCKET)", seal=seal_text)
+
+
+def build_blind_kit(item, folder, run_id, bucket, minutes, kit_dir, studies=None):
+    """v1.11: work/ = the frozen folder's SEAL.control.txt (as SEAL.txt), FROZEN.control.json (as FROZEN.json) and
+    FROZEN.ack, all read-only; ctx/ = the folder's code + README and the shared tools, read-only. No queue file, no
+    HOW block, no new seal. -> the .tar.gz path."""
+    studies = studies or STUDIES
+    reviews = os.path.dirname(studies)
+    work = f"/home/ubuntu/study_{run_id}/{item['id']}/work"
+    os.makedirs(os.path.join(kit_dir, "work"), exist_ok=True)
+    seal_text = open(os.path.join(folder, "SEAL.control.txt"), encoding="utf-8").read()
+    for src, dst in (("SEAL.control.txt", "SEAL.txt"), ("FROZEN.control.json", "FROZEN.json"),
+                     ("FROZEN.ack", "FROZEN.ack")):
+        d = os.path.join(kit_dir, "work", dst)
+        shutil.copyfile(os.path.join(folder, src), d)
+        os.chmod(d, 0o444)
+    open(os.path.join(kit_dir, "runner.sh"), "w").write(RUNNER)
+    total = 0
+
+    def ship(src_dir, exts):
+        nonlocal total
+        for root, dirs, files in os.walk(src_dir):
+            dirs[:] = sorted(x for x in dirs if x not in CTX_SKIP_DIRS)
+            for f in sorted(files):
+                p = os.path.join(root, f)
+                sz = os.path.getsize(p)
+                if not f.endswith(exts) or sz > CTX_FILE_MAX or total + sz > CTX_TOTAL_MAX:
+                    continue
+                dst = os.path.join(kit_dir, "ctx", os.path.relpath(p, reviews))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(p, dst)
+                os.chmod(dst, 0o444)
+                total += sz
+
+    shared = [(p, w) for p, w in SHARED_CTX if os.path.isdir(os.path.join(reviews, p))]
+    for p, _w in shared:
+        ship(os.path.join(reviews, p), CTX_EXT)
+    ship(folder, (".py", "README.md"))
+    open(os.path.join(kit_dir, "brief.txt"), "w").write(
+        build_blind_brief(item, folder, run_id, bucket, minutes, work, seal_text, shared))
+    tgz = kit_dir.rstrip("/") + ".tar.gz"
+    with tarfile.open(tgz, "w:gz") as t:
+        t.add(kit_dir, arcname=item["id"])
+    return tgz
+
+
+def validate_blind(dest, seal_sha, frozen_sha, span, proof=None):
+    """-> (ok, reason, result). v1.11: the shipped SEAL and FROZEN came back unchanged, RESULT was first seen on control
+    after the span's close and the launch, the verdict is PASS / FAIL / SHORT and only sealed sessions were scored."""
+    proof = proof or {}
+    rp = os.path.join(dest, "RESULT.json")
+    if not os.path.exists(rp):
+        return False, "no RESULT.json", None
+    try:
+        res = json.load(open(rp))
+    except ValueError as e:
+        return False, f"RESULT.json unreadable ({e})", None
+    verdict = str(res.get("verdict", "")).upper()
+    if verdict == "INCOMPLETE":
+        return False, "the agent reported INCOMPLETE", res
+    if verdict not in BLIND_VERDICTS:
+        return False, f"verdict {verdict or '(none)'} is not PASS / FAIL / SHORT (a blind read never re-designs)", res
+    missing = [k for k in BLIND_RESULT_KEYS if k not in res]
+    if missing:
+        return False, f"RESULT.json lacks {missing}", res
+    if file_sha(os.path.join(dest, "SEAL.txt")) != seal_sha:
+        return False, "SEAL.txt did not come back as shipped", res
+    if file_sha(os.path.join(dest, "FROZEN.json")) != frozen_sha:
+        return False, "FROZEN.json did not come back as shipped (the frozen finalist changed)", res
+    ss = _seal_span_mod()
+    allowed = set(ss.sessions_between(span["start"], span["end"]))
+    got = res.get("sessions_scored")
+    if not isinstance(got, list) or not got:
+        return False, "sessions_scored is empty", res
+    outside = sorted(str(x) for x in got if str(x) not in allowed)
+    if outside:
+        return False, f"scored days outside the sealed span {span['start']}..{span['end']}: {outside[:5]}", res
+    r, launched = _t(proof.get("result_at")), _t(proof.get("launched_at"))
+    if not r or (launched and r <= launched) or r <= span_close(span["end"]):
+        return False, (f"RESULT.json was not first seen on control after the launch and the span's close "
+                       f"({proof.get('result_at')}, close {span['end']} 16:00 ET)"), res
+    return True, "ok", res
+
+
+def make_forward_seal(item, run_id, sealed_at_utc, frozen_sha, acked_at, span, note):
+    """v1.11: a forward re-seal in the 2026-12-09 form: make_seal's record with FROZEN_SHA256 and SPAN pinned."""
+    base = make_seal(item, run_id, sealed_at_utc)
+    head = f"SEALED_BY study_dispatch run {run_id}, on control, before the agent started\n"
+    return base.replace(head, (f"SEALED_BY control re-seal {run_id} (study_dispatch v1.11 forward blind read), on "
+                               f"control; the finalist was frozen before this seal and is unchanged\n"
+                               f"FROZEN_SHA256 {frozen_sha} (FROZEN.control.json, acked {acked_at})\n"
+                               f"SPAN FORWARD {span[0]}..{span[1]} ({note})\n"), 1)
+
+
 # ── the dispatcher ──────────────────────────────────────────────────────────────────────────────────────────
 def poll_cmd(d):
     """v1.7 (SD.2): the poll's box command. RESULT.json and AMENDMENTS.txt do not exist until late, and `stat` exits 1
@@ -724,13 +1014,14 @@ class Dispatcher:
         self.claims_dir = claims_dir or CLAIMS
         self.studies = studies or STUDIES
         self.update_queue, self.stop_idle, self.only, self.max_boxes = update_queue, stop_idle, only, max_boxes
+        self.blind_dest = {}                           # v1.11: a blind read's folder when <ID>_<day> is the frozen one
         self.running_at_start = None                   # v1.9: the boxes running at the first pick, never claimed or stopped
         self.bucket = bucket if bucket is not None else getattr(ops, "bucket", "")
         self.run_id = run_id or "sd" + ops.now().strftime("%Y%m%dT%H%M")
         self.day = ops.now().strftime("%Y%m%d")
         self.state = {"run_id": self.run_id, "mode": "nightly" if self.nightly else "friday",
                       "max_parallel": self.max_boxes, "deadline": deadline.isoformat(), "started": ops.now().isoformat(),
-                      "finished": None, "boxes": {}, "items": {}, "not_measured": [], "log": []}
+                      "finished": None, "boxes": {}, "items": {}, "not_measured": [], "log": [], "alerts": []}
         os.makedirs(out, exist_ok=True)
 
     # bookkeeping
@@ -857,6 +1148,150 @@ class Dispatcher:
         except OSError as e:
             self.log(f"power-audit ack not written ({e}); the hourly audit may page for these boxes")
 
+    # v1.11 (SD.6): the forward blind read
+    def alert(self, kind, text):
+        self.state["alerts"].append(f"{kind}: {text}")
+        fn = getattr(self.ops, "alert", None)
+        if fn is None:
+            return
+        try:
+            fn(kind, text)
+        except Exception as e:                         # a failed push never stops the run
+            self.log(f"push not sent ({type(e).__name__}: {e})")
+
+    def blind_items(self, items):
+        """-> the due forward items that pass blind_precheck, each with blind={start, end, folder, seal_sha,
+        frozen_sha}. A refused item is not run, its queue line is not touched, and a critical push says why."""
+        today = f"{self.ops.now():%Y-%m-%d}"
+        due, waiting = due_blind_items(items, today, getattr(self.ops, "in_warehouse", None))
+        for iid, why in waiting:
+            self.log(f"{iid}: forward blind read waits — {why}")
+        ok = []
+        for it in due:
+            folder = frozen_folder(it, self.studies)
+            good, why, info = blind_precheck(folder, it["blind"])
+            st = self.state["items"][it["id"]] = {"title": it["title"], "mode": "forward_blind_read",
+                                                  "span": f"{it['blind']['start']}..{it['blind']['end']}",
+                                                  "frozen_folder": folder}
+            if not good:
+                st["status"] = f"REFUSED ({why})"
+                self.state["not_measured"].append(f"{it['id']}: forward blind read REFUSED — {why}")
+                self.log(f"{it['id']}: forward blind read REFUSED — {why}")
+                self.alert("critical", f"A SEALED FILE CHANGED: {it['id']}'s forward blind read was refused ({why}; "
+                                       f"{folder or 'no folder'}). Nothing was scored; the queue is unchanged.")
+                continue
+            it["blind"].update(folder=folder, **info)
+            st.update({"status": "QUEUED", "tier": -1})
+            ok.append(it)
+        return ok
+
+    def _write_queue(self, new):
+        tmp = self.queue_path + ".tmp"
+        open(tmp, "w").write(new)
+        os.replace(tmp, self.queue_path)
+
+    def blind_close(self, iid, item, res, dest):
+        """PASS / FAIL -> DONE; SHORT -> extend the forward seal by BLIND_EXTEND sessions (cap MAX_SESSIONS), or
+        UNDERPOWERED / KEEP at the cap. RESULT.json is rewritten in the existing format."""
+        ss = _seal_span_mod()
+        b = item["blind"]
+        st = self.state["items"][iid]
+        try:
+            orig = json.load(open(os.path.join(b["folder"], "RESULT.json")))
+        except (OSError, ValueError):
+            orig = {}
+        for k in ("window_ev", "window_ci", "fees_per_trade"):
+            if k not in res:
+                res[k] = orig.get(k)
+        for k in ("forward_to", "one_line", "recommendation"):
+            res.setdefault(k, "")
+        res.setdefault("data_gaps", [])
+        res.update({"id": iid, "mode": "forward_blind_read", "span": f"{b['start']}..{b['end']}",
+                    "frozen_sha256": b["frozen_sha"], "frozen_folder": b["folder"]})
+        verdict = str(res["verdict"]).upper()
+        day = f"{self.ops.now():%Y-%m-%d}"
+        if verdict in ("PASS", "FAIL"):
+            st.update({"status": "DONE", "result": res})
+            json.dump(res, open(os.path.join(dest, "RESULT.json"), "w"), indent=1)
+            self.log(f"{iid}: forward blind read {verdict} — {res.get('one_line', '')}")
+            self.mark_queue(iid, res, dest)
+            return
+        ext = ss.extend_forward(b["start"], b["end"], BLIND_EXTEND, ss.MAX_SESSIONS, day=day)
+        short = res.get("short_of") or "short of the pass bar's minimum count"
+        if ext is None:
+            res.update({"outcome": "KEEP", "underpowered": True})
+            st.update({"status": "DONE", "result": res})
+            json.dump(res, open(os.path.join(dest, "RESULT.json"), "w"), indent=1)
+            self.log(f"{iid}: forward blind read SHORT at the cap — UNDERPOWERED, KEEP ({short})")
+            if self.update_queue:
+                text = open(self.queue_path).read()
+                new = set_status(text, iid, f"DONE {day} — UNDERPOWERED, KEEP: SHORT at the cap of "
+                                            f"{ss.MAX_SESSIONS} sealed sessions ({b['start']}..{b['end']}): {short} "
+                                            f"({dest})")
+                if new != text:
+                    self._write_queue(new)
+            return
+        res.update({"forward_to": ext["end"], "extended_to": f"{ext['start']}..{ext['end']}",
+                    "extended_sessions": len(ext["sessions"])})
+        st.update({"status": "FORWARD", "result": res})
+        json.dump(res, open(os.path.join(dest, "RESULT.json"), "w"), indent=1)
+        if not self.update_queue:
+            self.log(f"{iid}: forward blind read SHORT ({short}); NOT extended (--no-update-queue)")
+            return
+        self.reseal_forward(iid, b, ext, short, dest, day)
+
+    def reseal_forward(self, iid, b, ext, short, dest, day):
+        """The queue's Sealed span line, Status and a Note, then the frozen folder's SEAL pair re-written."""
+        text = open(self.queue_path).read()
+        hm = re.search(r"^### " + re.escape(iid) + r"\b.*$", text, re.M)
+        if not hm:
+            self.log(f"{iid}: SHORT, but no '### {iid}' block to extend (sub-item?); left FORWARD")
+            return
+        nx = re.search(r"^### |^## |^---", text[hm.end():], re.M)
+        s0, e0 = hm.start(), hm.end() + (nx.start() if nx else len(text) - hm.end())
+        blk = text[s0:e0]
+        lines = list(_SPAN_LINE.finditer(blk))
+        if not lines:
+            self.log(f"{iid}: SHORT, but its block has no Sealed span line; left FORWARD")
+            return
+        m = lines[-1]
+        blk = blk[:m.start()] + "- " + ext["line"] + blk[m.end():]
+        n = len(ext["sessions"])
+        what = (f"SHORT on the sealed {b['start']}..{b['end']} ({short}); extended FORWARD by {len(ext['added'])} "
+                f"sessions to {ext['start']}..{ext['end']} ({n} of the {_seal_span_mod().MAX_SESSIONS}-session cap); "
+                f"FROZEN unchanged")
+        stm = re.search(r"^- Status: (.*)$", blk, re.M)
+        if stm:
+            blk = (blk[:stm.start()] + f"- Status: FORWARD to {ext['end']} — {day}: {what} ({dest}). Earlier status: "
+                   + stm.group(1) + blk[stm.end():])
+        body = blk.rstrip("\n")
+        suf = f".superseded_{day.replace('-', '')}"
+        blk = body + f"\n- Note {day}: {what}; old seal files kept as SEAL*.txt{suf} in {b['folder']}." + blk[len(body):]
+        self._write_queue(text[:s0] + blk + text[e0:])
+        item = next(x for x in parse_queue(open(self.queue_path).read()) if x["id"] == iid)
+        try:
+            acked = open(os.path.join(b["folder"], "FROZEN.ack")).read().split()[1]
+        except (OSError, IndexError):
+            acked = "?"
+        now = self.ops.now()
+        sealed_at = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if now.tzinfo else now.isoformat()
+        seal = make_forward_seal(item, self.run_id, sealed_at, b["frozen_sha"], acked, (ext["start"], ext["end"]),
+                                 f"{n} sessions; extended from {b['start']}..{b['end']} after a SHORT blind read; "
+                                 f"old files *{suf}")
+        for f in ("SEAL.txt", "SEAL.control.txt"):
+            p = os.path.join(b["folder"], f)
+            old, k = p + suf, 2
+            while os.path.exists(old):
+                old, k = f"{p}{suf}_{k}", k + 1
+            if os.path.exists(p):
+                os.rename(p, old)
+            open(p, "w").write(seal)
+            os.chmod(p, 0o444)
+        with open(os.path.join(b["folder"], "status.txt"), "a") as fh:
+            fh.write(f"{day} {sealed_at}: {what}; new SEAL.txt sha {hashlib.sha256(seal.encode()).hexdigest()}; "
+                     f"FROZEN unchanged ({b['frozen_sha'][:16]}); run {self.run_id}\n")
+        self.log(f"{iid}: forward blind read SHORT — extended to {ext['start']}..{ext['end']} ({n} sessions), re-sealed")
+
     # the run
     def run(self):
         if in_rth(self.ops.now()):
@@ -868,14 +1303,17 @@ class Dispatcher:
         text = open(self.queue_path).read()
         how = how_block(text)
         self.queue_items = {it["id"]: it for it in parse_queue(text)}
+        blind = self.blind_items(parse_queue(text))              # v1.11: due forward blind reads, first
         pending = prioritize(open_items(parse_queue(text)))       # v1.8: PARK / Runaway items first
         for it in pending:
             self.state["items"][it["id"]] = {"status": "QUEUED", "title": it["title"], "tier": priority_tier(it)}
             if it.get("depends"):
                 self.state["items"][it["id"]]["depends"] = it["depends"]
+        pending = blind + pending
         self.log(f"run {self.run_id} ({self.state['mode']}, at most {self.max_boxes or 'one per box'} at once): "
-                 f"{len(pending)} OPEN item(s), PARK/Runaway first: "
-                 f"{', '.join(i['id'] + ('*' if priority_tier(i) == 0 else '') for i in pending) or 'none'}")
+                 f"{len(pending) - len(blind)} OPEN item(s) and {len(blind)} forward blind read(s), blind reads "
+                 f"then PARK/Runaway first: "
+                 f"{', '.join(i['id'] + ('(blind)' if i.get('blind') else '*' if priority_tier(i) == 0 else '') for i in pending) or 'none'}")
         active = {}                                   # sym -> {item, ip, started, seal_sha}
         self.pending = pending                        # launch() takes its item off this list
         self.resolve_dependents(pending, active)
@@ -993,6 +1431,8 @@ class Dispatcher:
         st.update({"status": "RUNNING", "box": sym, "started": self.ops.now().isoformat(), "run_s": run_s})
         self.log(f"launch {iid} on {sym} ({run_s // 60} min)")
         kit = tempfile.mkdtemp(prefix=f"sd_{iid}_", dir=self.out)
+        if item.get("blind"):
+            return self.launch_blind(sym, ip, item, active, run_s, st, kit)
         try:
             # v1.3 (AM.9): the seal of record is written HERE, on control, before anything ships
             now = self.ops.now()
@@ -1029,11 +1469,51 @@ class Dispatcher:
             if os.path.exists(kit + ".tar.gz"):
                 os.remove(kit + ".tar.gz")
 
+    def launch_blind(self, sym, ip, item, active, run_s, st, kit):
+        """v1.11: no new seal. The frozen folder's SEAL / FROZEN / ack ship read-only in a blind kit."""
+        iid, b = item["id"], item["blind"]
+        try:
+            dest = self.dest(iid)
+            if os.path.abspath(dest) == os.path.abspath(b["folder"]):
+                dest = self.blind_dest[iid] = dest + "_blind"
+            os.makedirs(dest, exist_ok=True)
+            shutil.copyfile(os.path.join(b["folder"], "SEAL.control.txt"), os.path.join(dest, "SEAL.txt"))
+            shutil.copyfile(os.path.join(b["folder"], "FROZEN.control.json"), os.path.join(dest, "FROZEN.control.json"))
+            now = self.ops.now().isoformat()
+            st.update({"seal_on_control": now, "seal_sha": b["seal_sha"], "frozen_sha": b["frozen_sha"],
+                       "blind_kit": "SEAL.txt FROZEN.json FROZEN.ack (read-only, as frozen)"})
+            self.log(f"{iid}: forward blind read of {b['start']}..{b['end']} (SEAL {b['seal_sha'][:12]}, FROZEN "
+                     f"{b['frozen_sha'][:12]}), no new seal")
+            tgz = build_blind_kit(item, b["folder"], self.run_id, self.bucket, run_s // 60, kit, self.studies)
+            root = box_root(self.run_id)
+            rc, out, err = self.ops.ssh(ip, f"mkdir -p {root} && echo OK", timeout=120)
+            if rc != 0:
+                raise RuntimeError(f"ssh mkdir rc={rc} {err.strip()[:200]}")
+            rc, out, err = self.ops.push(ip, tgz, f"study_{self.run_id}/{iid}.tar.gz")
+            if rc != 0:
+                raise RuntimeError(f"push rc={rc} {err.strip()[:200]}")
+            rc, out, err = self.ops.ssh(ip, launch_cmd(root, iid, run_s), timeout=120)
+            if rc != 0 or "START" not in out:
+                raise RuntimeError(f"runner did not start rc={rc} {(out + err).strip()[:200]}")
+            active[sym] = {"item": item, "ip": ip, "seal_sha": b["seal_sha"], "started": self.ops.now(),
+                           "proof": {"seal_at": now, "frozen_sha": b["frozen_sha"], "frozen_at": now,
+                                     "launched_at": self.ops.now().isoformat()}}
+        except Exception as e:
+            st["status"] = f"FAILED_TO_LAUNCH ({e})"
+            self.state["not_measured"].append(f"{iid}: failed to launch on {sym}: {e}")
+            self.log(f"launch of {iid} on {sym} FAILED: {e}")
+            self.clean_box(sym, ip)
+            self.retire(sym)
+        finally:
+            shutil.rmtree(kit, ignore_errors=True)
+            if os.path.exists(kit + ".tar.gz"):
+                os.remove(kit + ".tar.gz")
+
     def _box_dir(self, iid):
         return f"{box_root(self.run_id)}/{iid}"
 
     def dest(self, iid):
-        return os.path.join(self.studies, f"{iid}_{self.day}")
+        return getattr(self, "blind_dest", {}).get(iid) or os.path.join(self.studies, f"{iid}_{self.day}")
 
     def poll(self, sym, a):
         """v1.3 (AM.9): record, on control's clock, the first poll that sees FROZEN.json (pulled and hashed, then
@@ -1100,10 +1580,16 @@ class Dispatcher:
                 if os.path.exists(seal_keep):         # the control copy is the seal of record
                     shutil.copy2(seal_keep, os.path.join(dest, "SEAL.control.txt"))
                     os.remove(seal_keep)
-        ok, why, res = validate(dest, a.get("seal_sha"), a.get("proof", {}))
+        blind = a["item"].get("blind")
+        if blind:                                          # v1.11: the forward blind read's own acceptance
+            ok, why, res = validate_blind(dest, a.get("seal_sha"), blind["frozen_sha"], blind, a.get("proof", {}))
+        else:
+            ok, why, res = validate(dest, a.get("seal_sha"), a.get("proof", {}))
         st["box_mtimes"] = a.get("mtimes", {})
         st.update({"folder": dest, "finished": self.ops.now().isoformat(), "timed_out": timed_out})
-        if ok:
+        if ok and blind:
+            self.blind_close(iid, a["item"], res, dest)
+        elif ok:
             verdict = str(res.get("verdict")).upper()
             st.update({"status": "DONE" if verdict != "FORWARD" else "FORWARD", "result": res})
             self.log(f"{iid}: {verdict} — {res.get('one_line', '')}")
@@ -1227,6 +1713,11 @@ def main(argv=None):
             tag = f"[tier {priority_tier(it)}: {', '.join(got) if got else why}]"
             print(f"{it['id']}: {it['title']}{dep}  {tag}")
         print(f"{len(items)} OPEN item(s)")
+        due, _w = due_blind_items(parse_queue(open(a.queue).read()), f"{now_et():%Y-%m-%d}")
+        for it in due:                                 # v1.11: no warehouse read here; `run` checks it
+            print(f"{it['id']}: forward blind read of {it['blind']['start']}..{it['blind']['end']} "
+                  f"(runs once its last session is in the warehouse)")
+        print(f"{len(due)} forward blind read(s) due")
         return 0
     if a.cmd in ("wait", "status"):
         dl = deadline_dt(a.deadline, now_et())

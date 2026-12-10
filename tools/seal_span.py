@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/seal_span.py  v1.0
+day_trader_pro/tools/seal_span.py  v1.1
+v1.1  2026-12-09  dtp r609 / SEAL.2 (REC-20261209-7, operator-approved 2026-12-09). TWO CHANGES FOR THE FORWARD
+      BLIND READ (study_dispatch v1.11). (1) THE AUDIT READS THE CANONICAL LINE ONLY: future_spans() read the whole
+      item text, so after the 12-09 re-seal it still listed WS.46..WS.57 at their old 2027-2029 spans (the legacy
+      Days / Status free text the items keep); it now reads an item's "- Sealed span:" line(s) only, when it has one,
+      exactly as used_days does (one helper, seal_text()); an item with no such line is still read from its free text.
+      (2) extend_forward(start, end, by, cap): the next `by` sessions after END appended to the forward span
+      START..END, cumulative and capped at `cap` (MAX_SESSIONS, 30) sessions in all; it returns the new end, the
+      session list and the item's new "- Sealed span:" line, or None at the cap. Gate: tests/check_seal_span.py v1.1
+      S7 (red on 050ea78) and S8.
 v1.0  2026-12-09  dtp r608 / SEAL.1 (REC-20261208-8, operator-approved 2026-12-09) — new. THE SEALED SPAN OF A NEW
       QUEUE ITEM IS PICKED BY CODE: AN UNUSED PAST SPAN INSIDE THE WAREHOUSE WINDOW, ELSE A FORWARD WINDOW STARTING
       TOMORROW. Before this the daily recap's headless session wrote each item's sealed days as free text under the
@@ -113,14 +122,18 @@ def items(queue_text):
             for k, h in enumerate(hs)]
 
 
+def seal_text(txt):
+    """The part of one item's text that records its seal: its "- Sealed span:" line(s) when it has any (an item this
+    module sealed: the line is the record, and the legacy Days / Status text it keeps is history), else all of it."""
+    canon = [ln for ln in txt.splitlines() if ln.startswith("- %s:" % CANON)]
+    return "\n".join(canon) if canon else txt
+
+
 def used_days(queue_text, day):
     day = date.fromisoformat(str(day))
     used = set()
     for _iid, txt in items(queue_text) or [("", queue_text)]:
-        canon = [ln for ln in txt.splitlines() if ln.startswith("- %s:" % CANON)]
-        if canon:                                    # an item this module sealed: its line is the record
-            txt = "\n".join(canon)
-        for a, b in item_spans(txt, day):
+        for a, b in item_spans(seal_text(txt), day):
             used |= _days(a, b if b else day)
     return used
 
@@ -161,11 +174,41 @@ def future_spans(queue_text, day):
     tomorrow = next_session(day)
     out = []
     for iid, txt in items(queue_text):
-        for a, b in item_spans(txt, day):
+        for a, b in item_spans(seal_text(txt), day):       # v1.1: the canonical line only, as used_days
             row = (iid, a.isoformat(), b.isoformat() if b else "open")
             if a > tomorrow and row not in out:
                 out.append(row)
     return out
+
+
+def sessions_between(start, end):
+    """-> [iso] every session START..END inclusive (half days and holidays are no sessions)."""
+    a, b = date.fromisoformat(str(start)), date.fromisoformat(str(end))
+    out, x = [], a if is_session(a) else next_session(a)
+    while x <= b:
+        out.append(x.isoformat())
+        x = next_session(x)
+    return out
+
+
+def extend_forward(start, end, by=DEFAULT_SESSIONS, cap=MAX_SESSIONS, day=None):
+    """v1.1 -> {start, end, sessions, added, line} for the forward span START..END grown by the next `by` sessions
+    after END, cumulative and capped at `cap` sessions in all; None when START..END already holds `cap` sessions."""
+    have = sessions_between(start, end)
+    room = min(by, cap - len(have))
+    if room <= 0:
+        return None
+    added, x = [], date.fromisoformat(str(end))
+    while len(added) < room:
+        x = next_session(x)
+        added.append(x.isoformat())
+    allx = have + added
+    return {"start": allx[0], "end": allx[-1], "sessions": allx, "added": added,
+            "line": "%s: FORWARD %s..%s (%d sessions: the sealed %s..%s was short of the pass bar's minimum count, so "
+                    "the next %d sessions were added%s, cumulative, cap %d; the FROZEN finalist is unchanged; scored "
+                    "once at the %s close)" % (CANON, allx[0], allx[-1], len(allx), have[0] if have else start,
+                                               have[-1] if have else end, len(added),
+                                               " on %s" % day if day else "", cap, allx[-1])}
 
 
 if __name__ == "__main__":

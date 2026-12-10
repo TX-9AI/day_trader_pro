@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_seal_span.py  v1.0
+day_trader_pro/tests/check_seal_span.py  v1.1
+v1.1  2026-12-09  dtp r609 / SEAL.2 (REC-20261209-7, operator-approved 2026-12-09). Pins seal_span v1.1. BORN RED on
+      050ea78 at S7 S8.
+  S7  THE AUDIT READS THE CANONICAL LINE ONLY: an item re-sealed FORWARD 2026-12-10..12-23 that still carries its old
+      "Sealed: 2027-02-08..2027-03-05" Days text and "was FORWARD to 2027-03-05" status is NOT listed by future_spans
+      (its line starts the next session); an item with only free text (2027-01-04 "from" seal) still is; and the
+      audit and used_days agree on what each item holds
+  S8  extend_forward: 2026-12-10..12-23 + 10 -> 20 sessions cumulative (12-24 half day, 12-25 and 01-01 holidays
+      skipped), the "- Sealed span: FORWARD" line names the new span and the cap; at 30 it returns None, and a
+      span of 25 grows by 5 only
 v1.0  2026-12-09  dtp r608 / SEAL.1 (REC-20261208-8, operator-approved 2026-12-09) — new. Pins tools/seal_span.py v1.0
       and daily_recap v1.10: a new queue item's sealed span is an unused PAST span inside the warehouse window, else a
       FORWARD window starting the next session, never a far-future one. The 12-08 recap queued WS.54 sealed
@@ -214,13 +223,56 @@ def s6():
     ck("S6", ok, "prompt v1.12 / sealed_sessions / no sealed dates / old rule gone")
 
 
+def s7():
+    if SS is None:
+        return ck("S7", False, "tools/seal_span.py missing (%s)" % SS_ERR)
+    q = HEAD + """
+### WS.46 — Runaway second entry
+- Status: FORWARD to 2026-12-23 — re-sealed after the r608 fix (was FORWARD to 2027-03-05).
+- Days: Design: 10-26..11-30. Sealed: 2027-02-08..2027-03-05, forward sessions no prior queue item has sealed.
+- Sealed span: FORWARD 2026-12-10..2026-12-23 (the next 10 sessions from 2026-12-10)
+- Note 2026-12-09: re-sealed; the old seal 2027-02-08..2027-03-05 is superseded.
+
+### WS.44 — Runaway released fire
+- Status: FORWARD to 2027-02-04 — waiting.
+- Days: Design 10-26..11-25. Sealed: Runaway sessions from 2027-01-04, scored once.
+
+## DONE
+(none)
+"""
+    fut = SS.future_spans(q, DAY)
+    ids = sorted({r[0] for r in fut})
+    used = SS.used_days(q, DAY)
+    ok = (ids == ["WS.44"] and ("WS.44", "2027-01-04", "open") in fut
+          and date(2026, 12, 10) in used and date(2027, 2, 8) not in used)
+    ck("S7", ok, "future spans %s (want WS.44 only; WS.46's legacy 2027 text ignored); 2027-02-08 used: %s"
+       % (fut, date(2027, 2, 8) in used))
+
+
+def s8():
+    if SS is None or not hasattr(SS, "extend_forward"):
+        return ck("S8", False, "seal_span has no extend_forward")
+    e = SS.extend_forward("2026-12-10", "2026-12-23", 10, 30, day="2026-12-23")
+    first = sess("2026-12-10", "2026-12-23")
+    ok = (len(first) == 10 and e and len(e["sessions"]) == 20 and e["sessions"][:10] == first
+          and e["added"] == e["sessions"][10:] and not {"2026-12-24", "2026-12-25", "2027-01-01"} & set(e["sessions"])
+          and e["line"].startswith("Sealed span: FORWARD 2026-12-10..%s (20 sessions" % e["end"]) and "cap 30" in e["line"])
+    e2 = SS.extend_forward("2026-12-10", e["end"], 10, 30) if e else None
+    e3 = SS.extend_forward(e2["start"], e2["end"], 10, 30) if e2 else "x"
+    big = SS.extend_forward("2026-12-10", (e2 or {}).get("sessions", ["2026-12-10"] * 25)[24], 10, 30) if e2 else None
+    ok2 = e2 and len(e2["sessions"]) == 30 and e3 is None and big and len(big["added"]) == 5
+    ck("S8", bool(ok and ok2), "%s; 30 -> %s; 25 + %s" % (e and e["line"][:90], e3, big and len(big["added"])))
+
+
 def main():
-    print("check_seal_span v1.0 on %s" % ROOT)
+    print("check_seal_span v1.1 on %s" % ROOT)
     s1()
     s2()
     s3_s4()
     s5()
     s6()
+    s7()
+    s8()
     shutil.rmtree(TMP, ignore_errors=True)
     if FAILS:
         print("FAIL (%d of %d): %s" % (len(FAILS), len(RAN), " ".join(FAILS)))

@@ -1,6 +1,22 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_study_dispatch.py  v1.9
+day_trader_pro/tests/check_study_dispatch.py  v1.10
+v1.10 2026-12-09  dtp r609 / SD.6 — THE FORWARD BLIND READ (study_dispatch v1.11; REC-20261209-7, operator-approved
+      2026-12-09). On a fake fleet, a WS.46-shaped FORWARD item sealed 2026-12-10..2026-12-23 (make_forward_seal, the
+      2026-12-09 re-seal form) and its frozen folder: FB1 a FROZEN whose sha is not the seal's FROZEN_SHA256, or a
+      SEAL.txt unlike SEAL.control.txt, is REFUSED before any box (no ssh, claim or power call), with a critical push
+      and the queue byte-identical; FB2 on the span's last night the kit's work/ holds only the existing SEAL /
+      FROZEN / ack (as frozen), ctx the folder's blind.py, no queue file and no HOW block, the brief names the 10
+      sealed sessions only, make_seal is never called, PASS -> DONE, RESULT.json in the existing format (window_ev
+      from the frozen folder) and a FORWARD item whose span has not ended is untouched; FB2b the work files and ctx
+      ship read-only; FB3 a scored day outside the span is NOT ACCEPTED; FB4 SHORT -> the next 10 sessions added
+      (20 cumulative, the 12-24 half day skipped), the queue's one Sealed span line replaced, Status FORWARD to the
+      new end, a Note, the old SEAL pair kept as *.superseded_20261223, a new read-only pair pinning the same
+      FROZEN_SHA256 that the next night's precheck accepts, FROZEN untouched; FB5 SHORT at 30 sessions -> DONE
+      UNDERPOWERED, KEEP, seal untouched; FB6 a FORWARD verdict or a changed FROZEN.json is refused and the item
+      never returns to OPEN; FB7 a span not in the warehouse yet, or not ended, takes no box and touches nothing;
+      FB8 a RESULT first seen before the span's 16:00 close or before the launch is refused. Red on 050ea78 (no
+      blind read: FB1-FB8).
 v1.9  2026-11-24  dtp r582 / SD.5 — THE SHARED STUDY TOOLS SHIP WITH EVERY ITEM (study_dispatch v1.10; the operator,
       2026-11-24: "Yes"). C1 SHARED_CTX holds the v1.1 pricer, WS.19's fill kit, the C1-C4 PREREG folder and the
       Runaway watch, and an item whose text names none of them still gets each at ctx/<path>, read-only, with the
@@ -1036,6 +1052,265 @@ if os.path.isdir(sd.STUDIES):
         shutil.rmtree(_tmp)
 else:
     ck("C4", False, f"no {sd.STUDIES}: run this gate on control")
+
+# FB1-FB8 (v1.10, study_dispatch v1.11 / SD.6): the forward blind read
+def _fb_all():
+    import hashlib
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
+    import seal_span as ss
+    T0 = datetime(2026, 12, 23, 17, 30, tzinfo=ET)                  # a Wednesday evening, the span's last session
+    FROZEN = '{"finalist": "HC", "rule": "second entry after a winning trail exit"}'
+
+    def bq(studies, span=("2026-12-10", "2026-12-23"), status_to="2026-12-23"):
+        return (QUEUE.split("## QUEUE", 1)[0] + "## QUEUE\n" + f"""
+### WS.46 — Runaway second entry
+- Status: FORWARD to {status_to} — re-sealed FORWARD; finalist frozen. ({studies}/WS.46_20261201)
+- Setup: RunawayContinuation
+- Days: Design 10-26..11-30. Sealed: 2027-02-08..2027-03-05, forward sessions.
+- Sealed span: FORWARD {span[0]}..{span[1]} (the next sessions; scored once at the {span[1]} close)
+- Pass bar (written now): EV per symbol-day vs arm A, lower bound above zero; at least 10 added trades.
+- Note 2026-12-09: re-sealed.
+
+### WS.47 — later span
+- Status: FORWARD to 2027-01-08 — waiting. ({studies}/WS.47_20261201)
+- Sealed span: FORWARD 2026-12-24..2027-01-08 (later)
+
+---
+
+## DONE
+(none yet)
+""")
+
+    class BlindOps(FakeOps):
+        def __init__(self, *a, bmode="pass", warehouse=True, **k):
+            super().__init__(*a, **k)
+            self.bmode, self.warehouse, self.alerts, self.wh_asked = bmode, warehouse, [], []
+
+        def in_warehouse(self, day):
+            self.wh_asked.append(day)
+            return self.warehouse
+
+        def alert(self, kind, text):
+            self.alerts.append((kind, text))
+
+        def pull(self, ip, remote, local):
+            sym = self.ip2sym[ip]
+            iid = self.items_on.get(sym)
+            if not remote.endswith(".pull.tgz") or not iid or not iid.startswith("WS.46"):
+                return super().pull(ip, remote, local)
+            self.calls.append(("pull", sym, remote))
+            kit = self.kits[sym][-1]
+            seal, frozen = kit[f"{iid}/work/SEAL.txt"], kit[f"{iid}/work/FROZEN.json"]
+            m = self.bmode
+            sess = ss.sessions_between("2026-12-10", "2026-12-23")
+            if m == "outside":
+                sess = ["2026-12-09"] + sess
+            verdict = {"pass": "PASS", "short": "SHORT", "forward": "FORWARD", "outside": "PASS",
+                       "changed_frozen": "PASS"}[m]
+            res = {"id": iid, "n": 4 if m == "short" else 31, "ev": 12.5, "ci": [1.0, 25.0], "sessions_scored": sess,
+                   "fees_per_trade": 6.68, "verdict": verdict, "outcome": "TUNE" if verdict == "PASS" else "NONE",
+                   "short_of": "at least 10 added trades; the sealed sessions held 4" if m == "short" else "",
+                   "one_line": "the frozen second entry beat arm A", "recommendation": "admit it", "data_gaps": []}
+            if m == "changed_frozen":
+                frozen = frozen + " "
+            files = {"work/SEAL.txt": seal, "work/FROZEN.json": frozen, "work/FROZEN.ack": kit[f"{iid}/work/FROZEN.ack"],
+                     "work/RESULT.json": json.dumps(res), "work/README.md": "m"}
+            with tarfile.open(local, "w:gz") as t:
+                for name, body in files.items():
+                    data = body.encode()
+                    ti = tarfile.TarInfo(name)
+                    ti.size = len(data)
+                    t.addfile(ti, io.BytesIO(data))
+            return 0, "", ""
+
+    def benv(bmode="pass", span=("2026-12-10", "2026-12-23"), t0=T0, warehouse=True, tamper=None, status_to=None):
+        root = tempfile.mkdtemp(prefix="cksd_fb_")
+        studies = os.path.join(root, "reviews", "studies")
+        q = os.path.join(root, "WEEKEND_STUDIES.md")
+        text = bq(studies, span, status_to or span[1])
+        open(q, "w").write(text)
+        fold = os.path.join(studies, "WS.46_20261201")
+        os.makedirs(fold)
+        open(os.path.join(fold, "FROZEN.json"), "w").write(FROZEN)
+        open(os.path.join(fold, "FROZEN.control.json"), "w").write(FROZEN)
+        fsha = hashlib.sha256(FROZEN.encode()).hexdigest()
+        open(os.path.join(fold, "FROZEN.ack"), "w").write(f"FROZEN_RECEIVED 2026-12-01T17:46:36-05:00 {fsha}\n")
+        open(os.path.join(fold, "RESULT.json"), "w").write(json.dumps({"window_ev": 5.6, "window_ci": [-14.2, 27.4],
+                                                                       "verdict": "FORWARD"}))
+        open(os.path.join(fold, "blind.py"), "w").write("print('score the sealed span')\n")
+        open(os.path.join(fold, "README.md"), "w").write("design notes\n")
+        it = next(x for x in sd.parse_queue(text) if x["id"] == "WS.46")
+        seal = sd.make_forward_seal(it, "reseal_20261209", "2026-12-09T23:08:10Z", fsha, "2026-12-01T17:46:36-05:00",
+                                    span, "10 sessions")
+        for f in ("SEAL.txt", "SEAL.control.txt"):
+            open(os.path.join(fold, f), "w").write(seal)
+            os.chmod(os.path.join(fold, f), 0o444)
+        if tamper == "frozen":                     # both copies agree with each other, not with the seal
+            for f in ("FROZEN.json", "FROZEN.control.json"):
+                open(os.path.join(fold, f), "w").write(FROZEN.replace("HC", "HD"))
+        if tamper == "seal":
+            os.chmod(os.path.join(fold, "SEAL.txt"), 0o644)
+            open(os.path.join(fold, "SEAL.txt"), "a").write("edited\n")
+        cl = os.path.join(root, "claims")
+        os.makedirs(cl)
+        ops = BlindOps([("BBB", "10.0.0.2", "stopped")], t0, bmode=bmode, warehouse=warehouse)
+        d = sd.Dispatcher(ops, t0 + timedelta(hours=4), os.path.join(root, "out"), queue_path=q, claims_dir=cl,
+                          studies=studies, run_id="sdFB", nightly=True)
+        return root, q, fold, ops, d, fsha, seal
+
+    def ws46(q):
+        return next(x for x in sd.parse_queue(open(q).read()) if x["id"] == "WS.46")
+
+    # FB1 a FROZEN whose sha is not the seal's, or a SEAL.txt that differs from control's: refused before any box
+    out = []
+    for tamper in ("frozen", "seal"):
+        root, q, fold, ops, d, fsha, seal = benv(tamper=tamper)
+        q0 = open(q).read()
+        d.run()
+        st = d.state["items"].get("WS.46", {})
+        out.append(st.get("status", "").startswith("REFUSED") and not ops.calls and not os.listdir(os.path.join(root, "claims"))
+                   and open(q).read() == q0 and ops.alerts and ops.alerts[0][0] == "critical"
+                   and "WS.46" in ops.alerts[0][1] and not os.path.isdir(os.path.join(os.path.dirname(fold), "WS.46_20261223")))
+        shutil.rmtree(root)
+    ck("FB1", all(out), f"a FROZEN sha unlike the seal's FROZEN_SHA256 / a SEAL.txt unlike SEAL.control.txt: REFUSED, "
+                        f"critical push, no ssh / claim / power call, queue byte-identical ({out})")
+
+    # FB2 the happy path: blind kit, sealed sessions only, PASS -> DONE, RESULT in the existing format
+    calls = []
+    _ms = sd.make_seal
+    root, q, fold, ops, d, fsha, seal = benv("pass")
+    sd.make_seal = lambda *a, **k: (calls.append(a[0]["id"]), _ms(*a, **k))[1]
+    try:
+        d.run()
+    finally:
+        sd.make_seal = _ms
+    kit = ops.kits["BBB"][0]
+    work = sorted(k.split("/work/", 1)[1] for k in kit if "/work/" in k)
+    brief = kit["WS.46/brief.txt"]
+    dest = os.path.join(os.path.dirname(fold), "WS.46_20261223")
+    res = json.load(open(os.path.join(dest, "RESULT.json"))) if os.path.exists(os.path.join(dest, "RESULT.json")) else {}
+    qt = open(q).read()
+    sess = ss.sessions_between("2026-12-10", "2026-12-23")
+    ck("FB2", work == ["FROZEN.ack", "FROZEN.json", "SEAL.txt"] and kit["WS.46/work/SEAL.txt"] == seal
+       and kit["WS.46/work/FROZEN.json"] == FROZEN and "WS.46/ctx/studies/WS.46_20261201/blind.py" in kit
+       and not any(k.endswith("WEEKEND_STUDIES.md") for k in kit) and "SEAL.txt first" not in brief
+       and "2026-12-10..2026-12-23" in brief and ", ".join(sess) in brief and "FROZEN.json FIRST" not in brief
+       and ws46(q)["status"].startswith("DONE 2026-12-23 — PASS, TUNE") and "2026-12-23" in ops.wh_asked
+       and all(k in res for k in sd.RESULT_KEYS) and res.get("window_ev") == 5.6
+       and res.get("mode") == "forward_blind_read" and res.get("frozen_sha256") == fsha
+       and open(os.path.join(fold, "SEAL.txt")).read() == seal and not calls
+       and next(x for x in sd.parse_queue(qt) if x["id"] == "WS.47")["status"].startswith("FORWARD to 2027-01-08"),
+       f"work/ = {work} (the existing SEAL / FROZEN / ack, as frozen), the folder's blind.py in ctx, no queue / HOW; "
+       f"brief names the 10 sealed sessions only; queue -> {ws46(q)['status'][:40]}; RESULT keys + window_ev "
+       f"{res.get('window_ev')}; make_seal calls {calls}; the not-yet-ended WS.47 untouched")
+    shutil.rmtree(root)
+
+    # FB2b the kit's three work files are read-only on disk
+    root, q, fold, ops, d, fsha, seal = benv("pass")
+    it = dict(ws46(q))
+    it["blind"] = {"start": "2026-12-10", "end": "2026-12-23"}
+    kd = os.path.join(root, "kit")
+    tgz = sd.build_blind_kit(it, fold, "sdFB", "b", 60, kd, os.path.join(root, "reviews", "studies"))
+    with tarfile.open(tgz) as t:
+        _modes = {m.name.split("/work/", 1)[1]: m.mode & 0o222 for m in t.getmembers() if "/work/" in m.name and m.isfile()}
+        _ctxm = [m.mode & 0o222 for m in t.getmembers() if "/ctx/" in m.name and m.isfile()]
+    ck("FB2b", _modes and set(_modes.values()) == {0} and _ctxm and set(_ctxm) == {0},
+       f"SEAL.txt, FROZEN.json, FROZEN.ack and the ctx code ship read-only ({_modes})")
+    shutil.rmtree(root)
+
+    # FB3 a day outside the sealed span in sessions_scored: NOT ACCEPTED, queue stays FORWARD
+    root, q, fold, ops, d, fsha, seal = benv("outside")
+    d.run()
+    st = d.state["items"]["WS.46"]["status"]
+    ck("FB3", st.startswith("INVALID") and "outside the sealed span" in st
+       and ws46(q)["status"].startswith("FORWARD to 2026-12-23"), f"scored 2026-12-09 too: {st[:90]}")
+    shutil.rmtree(root)
+
+    # FB4 SHORT -> the next 10 sessions are added (cumulative), re-sealed FORWARD, recorded; FROZEN untouched
+    root, q, fold, ops, d, fsha, seal = benv("short")
+    d.run()
+    ext = ss.extend_forward("2026-12-10", "2026-12-23", 10, 30)
+    it = ws46(q)
+    new_seal = open(os.path.join(fold, "SEAL.txt")).read()
+    sf = sd.seal_fields(new_seal)
+    ok_pre, why_pre, _i = sd.blind_precheck(fold, {"start": ext["start"], "end": ext["end"]})
+    stl = open(os.path.join(fold, "status.txt")).read() if os.path.exists(os.path.join(fold, "status.txt")) else ""
+    ck("FB4", ext and len(ext["sessions"]) == 20 and ext["start"] == "2026-12-10" and "2026-12-24" not in ext["sessions"]
+       and it["status"].startswith(f"FORWARD to {ext['end']}") and sd.forward_span(it["text"]) == (ext["start"], ext["end"])
+       and it["text"].count("- Sealed span:") == 1 and f"- Note 2026-12-23:" in it["text"]
+       and open(os.path.join(fold, "SEAL.txt.superseded_20261223")).read() == seal
+       and open(os.path.join(fold, "SEAL.control.txt.superseded_20261223")).read() == seal
+       and open(os.path.join(fold, "SEAL.control.txt")).read() == new_seal and sf["frozen_sha"] == fsha
+       and sf["span"] == (ext["start"], ext["end"]) and not (os.stat(os.path.join(fold, "SEAL.txt")).st_mode & 0o222)
+       and open(os.path.join(fold, "FROZEN.json")).read() == FROZEN and ok_pre and "SHORT" in stl
+       and d.state["items"]["WS.46"]["status"] == "FORWARD"
+       and json.load(open(os.path.join(os.path.dirname(fold), "WS.46_20261223", "RESULT.json")))["verdict"] == "SHORT",
+       f"short -> {ext and ext['start']}..{ext and ext['end']} ({ext and len(ext['sessions'])} sessions), re-sealed, "
+       f"next night's precheck {ok_pre} ({why_pre})")
+    shutil.rmtree(root)
+
+    # FB5 SHORT at the 30-session cap -> DONE UNDERPOWERED, KEEP; the seal is not touched
+    full = ss.extend_forward("2026-12-10", ss.extend_forward("2026-12-10", "2026-12-23", 10, 30)["end"], 10, 30)
+    t5 = datetime.fromisoformat(full["end"] + "T17:30:00").replace(tzinfo=ET)
+    root, q, fold, ops, d, fsha, seal = benv("short", span=(full["start"], full["end"]), t0=t5)
+    d.run()
+    stx = ws46(q)["status"]
+    ck("FB5", len(full["sessions"]) == 30 and ss.extend_forward(full["start"], full["end"], 10, 30) is None
+       and "UNDERPOWERED, KEEP" in stx and stx.startswith("DONE ")
+       and open(os.path.join(fold, "SEAL.txt")).read() == seal
+       and not any(f.startswith("SEAL.txt.superseded") for f in os.listdir(fold)),
+       f"30 sessions {full['start']}..{full['end']}: {stx[:70]}")
+    shutil.rmtree(root)
+
+    # FB6 no re-design path: a FORWARD verdict, or a FROZEN.json that comes back changed, is refused
+    out = []
+    for m in ("forward", "changed_frozen"):
+        root, q, fold, ops, d, fsha, seal = benv(m)
+        d.run()
+        st = d.state["items"]["WS.46"]["status"]
+        out.append((m, st[:70]))
+        out_ok = st.startswith("INVALID") and ws46(q)["status"].startswith("FORWARD to 2026-12-23") and \
+            not ws46(q)["status"].upper().startswith("OPEN")
+        out.append(out_ok)
+        shutil.rmtree(root)
+    ck("FB6", all(x for x in out if isinstance(x, bool)), f"re-design shapes refused, item stays FORWARD: {out}")
+
+    # FB7 a span that ended but is not in the warehouse yet, or has not ended: no box, nothing touched
+    root, q, fold, ops, d, fsha, seal = benv("pass", warehouse=False)
+    q0 = open(q).read()
+    d.run()
+    a_ok = not ops.calls and open(q).read() == q0 and "WS.46" not in d.state["items"]
+    shutil.rmtree(root)
+    root, q, fold, ops, d, fsha, seal = benv("pass", t0=datetime(2026, 12, 22, 17, 30, tzinfo=ET))
+    q0 = open(q).read()
+    d.run()
+    b_ok = not ops.calls and open(q).read() == q0 and not ops.wh_asked
+    shutil.rmtree(root)
+    ck("FB7", a_ok and b_ok, f"not in the warehouse: untouched {a_ok}; the day before the span ends: untouched {b_ok}")
+
+    # FB8 validate_blind: a RESULT first seen before the span's close, or before the launch, is refused
+    root = tempfile.mkdtemp(prefix="cksd_fb8_")
+    open(os.path.join(root, "SEAL.txt"), "w").write("S")
+    open(os.path.join(root, "FROZEN.json"), "w").write("F")
+    open(os.path.join(root, "RESULT.json"), "w").write(json.dumps(
+        {"n": 1, "ev": 1, "ci": [0, 2], "verdict": "PASS", "outcome": "TUNE", "sessions_scored": ["2026-12-23"]}))
+    sp = {"start": "2026-12-10", "end": "2026-12-23"}
+    S, F = hashlib.sha256(b"S").hexdigest(), hashlib.sha256(b"F").hexdigest()
+    early = sd.validate_blind(root, S, F, sp, {"result_at": "2026-12-23T15:59:00-05:00"})
+    late = sd.validate_blind(root, S, F, sp, {"result_at": "2026-12-23T17:40:00-05:00", "launched_at": "2026-12-23T17:31:00-05:00"})
+    pre = sd.validate_blind(root, S, F, sp, {"result_at": "2026-12-23T17:30:00-05:00", "launched_at": "2026-12-23T17:31:00-05:00"})
+    ck("FB8", not early[0] and late[0] and not pre[0], f"before the close {early[1][:50]}; after {late[1]}; before launch {pre[1][:40]}")
+    shutil.rmtree(root)
+
+
+try:
+    _fb_all()
+except Exception as _e:                              # red on a tree without the blind read (050ea78)
+    import traceback
+    traceback.print_exc()
+    for _n in ("FB1", "FB2", "FB2b", "FB3", "FB4", "FB5", "FB6", "FB7", "FB8"):
+        if _n not in RAN:
+            ck(_n, False, f"the forward blind read is missing or broke ({type(_e).__name__}: {_e})")
 
 print()
 if FAILS:
