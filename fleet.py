@@ -1,4 +1,9 @@
-# day_trader_pro/fleet.py — v0.16.1
+# day_trader_pro/fleet.py — v0.16.2
+# v0.16.2 (2026-12-12) — (r610, REC-20261203-4) — EVERY SECRET REMOVAL ON A BOX IS VERIFIED. The reinstall and flash box
+#   scripts shred ~/bootstrap.sh / ~/.flash_creds with an unchecked `rm -f` fallback; they now call `gone <path>` after
+#   each removal, which prints "SECRET FILE NOT REMOVED: <path> ..." and exits 23 when the file is still there (so a
+#   reinstall or flash that leaves a secret on the box fails loud instead of printing its OK line). cmd_flash's own
+#   cleanup after a failed credential pipe verifies the same way and prints the box's line. No other change.
 # v0.16.1 (2026-10-25) — (OPS.16) — A FAILED `update --wake` FAILS: NAMED, AND EXIT 1. `_wake()` caught its own error,
 #   printed a warning and returned; the run then deployed to an EMPTY list and printed `Done. 0/0 deployed cleanly`
 #   with exit 0 - an explicitly requested wake that did not happen read as success. cmd_update now names every box
@@ -636,7 +641,12 @@ if not mode_set:
     sys.exit(18)
 sys.stdout.write("\n".join(out) + "\n")
 """
+_GONE_FN = r"""
+gone() { [ -e "$1" ] || [ -L "$1" ] || return 0
+  echo "SECRET FILE NOT REMOVED: $1 - remove it by hand: shred -u $1"; exit 23; }
+"""
 _REINSTALL_SCRIPT = r"""
+@GONE@
 cd @DIR@ || exit 9
 [ "$(systemctl is-active @SERVICE@)" != active ] && [ "$(systemctl is-active candle-feed)" != active ] \
   || { echo "the bot or the feed is running - refused"; exit 10; }
@@ -652,7 +662,7 @@ if systemctl is-enabled -q s3-push.timer 2>/dev/null; then
   echo "drained $SYM: $D"
 fi
 umask 077
-rm -f ~/bootstrap.sh
+rm -f ~/bootstrap.sh; gone ~/bootstrap.sh
 PYF=$(mktemp)
 cat > "$PYF" <<'__REINSTALL_PY__'
 @PY@
@@ -661,7 +671,7 @@ sudo cat /etc/systemd/system/@SERVICE@.service | SHA="$SHA" TPL="$HOME/options-t
   python3 "$PYF" > ~/bootstrap.sh
 rc=$?
 rm -f "$PYF"
-if [ $rc -ne 0 ]; then shred -u ~/bootstrap.sh 2>/dev/null; rm -f ~/bootstrap.sh
+if [ $rc -ne 0 ]; then shred -u ~/bootstrap.sh 2>/dev/null; rm -f ~/bootstrap.sh; gone ~/bootstrap.sh
   [ $rc -eq 17 ] && { echo "the unit lacks OT_INSTRUMENT or a TastyTrade credential - refused"; exit 16; }
   [ $rc -eq 18 ] && { echo "this tree's bootstrap.example.sh has no OT_INSTALL_MODE (it predates OTV5 r17) - refused"; exit 8; }
   echo "bootstrap build failed rc=$rc"; exit 16; fi
@@ -680,7 +690,7 @@ else TMUX=none bash ~/reinstall_run.sh; fi
 n=0; while [ ! -f ~/reinstall.rc ]; do n=$((n+1))
   [ $n -gt 600 ] && { echo "the install is still running after 50 min: tmux attach -t reinstall on the box"; exit 19; }
   sleep 5; done
-shred -u ~/bootstrap.sh 2>/dev/null; rm -f ~/bootstrap.sh
+shred -u ~/bootstrap.sh 2>/dev/null; rm -f ~/bootstrap.sh; gone ~/bootstrap.sh
 chmod 600 ~/reinstall.log
 RC=$(cat ~/reinstall.rc 2>/dev/null)
 tail -n 25 ~/reinstall.log | grep -vE "TT_|TELEGRAM_|SECRET|TOKEN"
@@ -698,7 +708,7 @@ def _reinstall_cmd(sha):
     py = _BOOTSTRAP_PY.strip("\n")
     assert "__REINSTALL_PY__" not in py
     slots = {"@DIR@": INSTALL_DIR, "@SERVICE@": SERVICE, "@SHA@": sha, "@KEYS@": " ".join(_REINSTALL_KEYS),
-             "@OK@": _SENTINEL_REINSTALL_OK, "@PY@": py}
+             "@OK@": _SENTINEL_REINSTALL_OK, "@PY@": py, "@GONE@": _GONE_FN.strip("\n")}
     script = _REINSTALL_SCRIPT
     for k, v in slots.items():
         script = script.replace(k, v)
@@ -726,21 +736,22 @@ _SEED_EXTRACT = ("sudo grep -E '^Environment=\"?(%s)=' /etc/systemd/system/%s.se
 _FLASH_RECEIVE = "umask 077; cat > ~/.flash_creds; wc -l < ~/.flash_creds"
 _SYM_RE = re.compile(r"^[A-Z0-9_]{1,12}$")
 _FLASH_HEAD = r"""
-[ -e ~/options-trader ] && { echo "~/options-trader exists - not a blank instance - refused"; shred -u ~/.flash_creds 2>/dev/null; rm -f ~/.flash_creds; exit 20; }
-[ -s ~/.flash_creds ] || { echo "no credentials arrived from the seed - refused"; rm -f ~/.flash_creds; exit 21; }
+@GONE@
+[ -e ~/options-trader ] && { echo "~/options-trader exists - not a blank instance - refused"; shred -u ~/.flash_creds 2>/dev/null; rm -f ~/.flash_creds; gone ~/.flash_creds; exit 20; }
+[ -s ~/.flash_creds ] || { echo "no credentials arrived from the seed - refused"; rm -f ~/.flash_creds; gone ~/.flash_creds; exit 21; }
 SHA=@FULLSHA@
 umask 077
 TPL=$(mktemp)
 curl -fsSL "https://raw.githubusercontent.com/@REPO@/$SHA/bootstrap.example.sh" -o "$TPL" \
-  || { echo "the pinned bootstrap template could not be fetched - refused"; shred -u ~/.flash_creds; rm -f "$TPL"; exit 22; }
+  || { echo "the pinned bootstrap template could not be fetched - refused"; shred -u ~/.flash_creds; rm -f ~/.flash_creds "$TPL"; gone ~/.flash_creds; exit 22; }
 PYF=$(mktemp)
 cat > "$PYF" <<'__REINSTALL_PY__'
 @PY@
 __REINSTALL_PY__
 { cat ~/.flash_creds; echo "Environment=OT_INSTRUMENT=@SYM@"; } | SHA="$SHA" TPL="$TPL" KEYS="@KEYS@" python3 "$PYF" > ~/bootstrap.sh
 rc=$?
-shred -u ~/.flash_creds 2>/dev/null; rm -f ~/.flash_creds "$TPL" "$PYF"
-if [ $rc -ne 0 ]; then shred -u ~/bootstrap.sh 2>/dev/null; rm -f ~/bootstrap.sh
+shred -u ~/.flash_creds 2>/dev/null; rm -f ~/.flash_creds "$TPL" "$PYF"; gone ~/.flash_creds
+if [ $rc -ne 0 ]; then shred -u ~/bootstrap.sh 2>/dev/null; rm -f ~/bootstrap.sh; gone ~/bootstrap.sh
   [ $rc -eq 17 ] && { echo "the seed's unit lacks a TastyTrade credential - refused"; exit 16; }
   [ $rc -eq 18 ] && { echo "the pinned bootstrap.example.sh has no OT_INSTALL_MODE (it predates OTV5 r17) - refused"; exit 8; }
   echo "bootstrap build failed rc=$rc"; exit 16; fi
@@ -759,7 +770,7 @@ def _flash_cmd(full_sha, repo_slug, symbol):
     script = _FLASH_HEAD + _run_judge_tail()
     slots = {"@FULLSHA@": full_sha, "@REPO@": repo_slug, "@SYM@": symbol, "@PY@": py, "@DIR@": INSTALL_DIR,
              "@SERVICE@": SERVICE, "@SHA@": full_sha, "@KEYS@": " ".join(_REINSTALL_KEYS),
-             "@OK@": _SENTINEL_REINSTALL_OK}
+             "@OK@": _SENTINEL_REINSTALL_OK, "@GONE@": _GONE_FN.strip("\n")}
     for k, v in slots.items():
         script = script.replace(k, v)
     return script.strip("\n")
@@ -856,7 +867,10 @@ def cmd_flash(new_url, only=None, sha=None, seed=None, symbol=None, wake=False, 
     rc, lines = _pipe_creds(by[seed][0], by[name][0])
     if rc != 0 or lines < 3:
         print(f"🚨 the credentials did not arrive (rc {rc}, {lines} line(s)) - nothing was installed.")
-        _exec(name, by[name][0], "shred -u ~/.flash_creds 2>/dev/null; rm -f ~/.flash_creds")
+        _rc_g, _out_g, _ = _exec(name, by[name][0], _GONE_FN.strip("\n") + "\nshred -u ~/.flash_creds 2>/dev/null; "
+                                 "rm -f ~/.flash_creds; gone ~/.flash_creds")
+        if _rc_g != 0:
+            print(f"🚨 {name}: {(_out_g or '').strip() or 'the credentials file could not be confirmed removed'}")
         return 1
     print(f"credentials: {lines} line(s) streamed from {seed} to {name}")
     print(f"\n{'='*58}\nINSTALL — controller mode, on {name}\n{'='*58}")

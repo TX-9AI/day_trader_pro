@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_fleet_flash.py  v1.0
+tests/check_fleet_flash.py  v1.1
+v1.1  2026-12-12  dtp r610 (REC-20261203-4) — F8 NEW: the new box's script, run with no-op shred / rm stubs, fails loud
+      when ~/.flash_creds survives its removal ("SECRET FILE NOT REMOVED: <path>", rc 23) on the refusal path, and
+      passes (rc 20) when the removal works. Red on dtp e50eebb (r609): the rm fallback was unchecked.
 v1.0  2026-10-25  dtp r506 / OPS.71 — `fleet.py flash`: OTV5 ONTO A BLANK TAGGED INSTANCE, RUN END TO END ON FAKE BOXES.
       A fake `ssh` routes each IP to its own scratch HOME and runs the command there with bash, so the REAL credential
       pipe (_pipe_creds: seed unit -> new box) and the REAL new-box script (_flash_cmd) run between a fake SEED box (a
@@ -16,6 +19,7 @@ v1.0  2026-10-25  dtp r506 / OPS.71 — `fleet.py flash`: OTV5 ONTO A BLANK TAGG
   F4  an instance that already has ~/options-trader is refused and nothing is installed; its credentials are shredded
   F5  a seed whose unit lacks a TastyTrade credential: nothing installed, no credential file left
   F6  a pinned template without OT_INSTALL_MODE (before OTV5 r17) is refused, nothing installed
+  F8  a ~/.flash_creds that survives shred and rm fails the new box's script loud (rc 23)
   F7  the pipe never reads the seed's stdout into control's Python: the seed's stdout is the receiver's stdin
 Run:  python3 tests/check_fleet_flash.py
 """
@@ -175,11 +179,32 @@ def main():
           rc == 1 and "predates OTV5 r17" in out and not os.path.exists(os.path.join(new, "seen")), f"rc {rc}\n{out[-300:]}")
     shutil.rmtree(tmp, True)
 
+    def head_run(stub):
+        t = tempfile.mkdtemp(prefix="flashgone_")
+        home, bdir = os.path.join(t, "home"), os.path.join(t, "bin")
+        os.makedirs(os.path.join(home, "options-trader"))
+        os.makedirs(bdir)
+        open(os.path.join(home, ".flash_creds"), "w").write("Environment=TT_CLIENT_SECRET=x\n")
+        if stub:
+            for name in ("shred", "rm"):
+                open(os.path.join(bdir, name), "w").write("#!/bin/sh\nexit 0\n")
+                os.chmod(os.path.join(bdir, name), 0o755)
+        r = subprocess.run(["bash", "-c", fleet._flash_cmd(SHA, "TX-9AI/FAKEREPO", "IWM")], capture_output=True,
+                           text=True, timeout=60, env={"HOME": home, "PATH": bdir + ":/usr/bin:/bin"})
+        left = os.path.exists(os.path.join(home, ".flash_creds"))
+        shutil.rmtree(t, True)
+        return r.returncode, r.stdout, left
+    rc_s, out_s, left_s = head_run(True)
+    rc_r, out_r, left_r = head_run(False)
+    check("F8 a ~/.flash_creds that survives shred and rm fails loud (rc 23, named); a working removal still rc 20",
+          rc_s == 23 and "SECRET FILE NOT REMOVED:" in out_s and ".flash_creds" in out_s and left_s
+          and rc_r == 20 and not left_r and "NOT REMOVED" not in out_r, f"{rc_s} {rc_r}\n{out_s[-200:]}")
+
     src = inspect.getsource(fleet._pipe_creds)
     check("F7 the seed's stdout is the receiver's stdin; control's Python never reads it",
           "stdin=p1.stdout" in src and "p1.stdout.read" not in src and "p1.communicate" not in src)
 
-    print("\n%s" % ("GREEN — F1-F7" if not PROBLEMS else "RED — " + ", ".join(p.split()[0] for p in PROBLEMS)))
+    print("\n%s" % ("GREEN — F1-F8" if not PROBLEMS else "RED — " + ", ".join(p.split()[0] for p in PROBLEMS)))
     return 1 if PROBLEMS else 0
 
 

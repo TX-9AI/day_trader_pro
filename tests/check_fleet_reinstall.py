@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_fleet_reinstall.py  v1.1
+tests/check_fleet_reinstall.py  v1.2
+v1.2  2026-12-12  dtp r610 (REC-20261203-4) — I12 NEW: a ~/bootstrap.sh that survives shred AND rm (no-op stubs on PATH)
+      fails the reinstall loud: "SECRET FILE NOT REMOVED: <path>", rc 23, no OK line; the build-failure removal is
+      verified too. Red on dtp e50eebb (r609): the rm fallback was unchecked and the run printed its OK line.
 v1.1  2026-10-25  dtp r505 / OPS.70 — THE CONTROLLER MODE. I4 now also requires OT_INSTALL_MODE=controller; the fake
       install answers like setup_ec2 v5.2 (one "INSTALL OK <sha>" line in controller mode). I10: a tree whose template
       has no OT_INSTALL_MODE (before OTV5 r17) is refused (rc 8) and nothing is installed. I11: an install that ends
@@ -26,6 +29,7 @@ v1.0  2026-10-25  dtp r504 / OPS.69 — `fleet.py reinstall`: THE BOOTSTRAP INST
       before the install (phase 3 never runs)
   I10 a tree whose template has no OT_INSTALL_MODE is refused (rc 8)
   I11 success is the 'INSTALL OK <pin>' line and exit 0, never the phrase 'Every step completed'
+  I12 a secret file that survives shred and rm fails the box script loud (rc 23), never the OK line
   I9  the install runs DETACHED in tmux session 'reinstall' (a dropped SSH cannot kill it) and the box waits for it
 Run:  python3 tests/check_fleet_reinstall.py   (OT_TPL=<path to an OTV5 bootstrap.example.sh>, default: a fixture)
 """
@@ -239,11 +243,33 @@ def main():
           rc == 18 and fleet._SENTINEL_REINSTALL_OK not in out, f"rc {rc} {out[-200:]}")
     shutil.rmtree(tmp, True)
 
+    noop = "#!/bin/sh\nexit 0\n"
+    tmp, home, fake, pin = box()
+    for name in ("shred", "rm"):
+        open(os.path.join(fake, "bin", name), "w").write(noop)
+        os.chmod(os.path.join(fake, "bin", name), 0o755)
+    rc, out = run_box(home, fake, pin)
+    bpath = os.path.join(home, "bootstrap.sh")
+    ok_a = (rc == 23 and ("SECRET FILE NOT REMOVED: %s" % bpath) in out and fleet._SENTINEL_REINSTALL_OK not in out
+            and os.path.exists(bpath))
+    shutil.rmtree(tmp, True)
+    keys = dict(SECRETS, OT_INSTRUMENT="NVDA")
+    keys.pop("TT_REFRESH_TOKEN")
+    tmp, home, fake, pin = box(unit_keys=keys)
+    for name in ("shred", "rm"):
+        open(os.path.join(fake, "bin", name), "w").write(noop)
+        os.chmod(os.path.join(fake, "bin", name), 0o755)
+    rc_b, out_b = run_box(home, fake, pin)
+    ok_b = rc_b == 23 and "SECRET FILE NOT REMOVED:" in out_b
+    shutil.rmtree(tmp, True)
+    check("I12 a bootstrap that survives shred and rm fails loud (rc 23, named, no OK line); the build-failure "
+          "removal is verified too", ok_a and ok_b, f"rc {rc} rc_b {rc_b}\n{out[-300:]}\n{out_b[-200:]}")
+
     scr = fleet._reinstall_cmd("054f431")
     check("I9 the install runs detached in tmux session 'reinstall', and the box waits for its rc",
           'tmux new-session -d -s reinstall' in scr and "while [ ! -f ~/reinstall.rc ]" in scr)
 
-    print("\n%s" % ("GREEN — I1-I11" if not PROBLEMS else "RED — " + ", ".join(p.split()[0] for p in PROBLEMS)))
+    print("\n%s" % ("GREEN — I1-I12" if not PROBLEMS else "RED — " + ", ".join(p.split()[0] for p in PROBLEMS)))
     return 1 if PROBLEMS else 0
 
 
