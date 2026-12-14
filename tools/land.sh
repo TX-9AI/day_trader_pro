@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
-# day_trader_pro/tools/land.sh — v1.21
+# day_trader_pro/tools/land.sh — v1.22
+# v1.22 (2026-12-13) — dtp r611 / CHK.9 (REC-20261127-8, the operator's yes 2026-12-08). EVERY PYTHON THE LANDER RUNS IS
+#   THE CONTROL VENV, WHATEVER SHELL STARTED IT. Every CHECK, the FILE/WRITE map generators, check_shell_parses and
+#   check_land_discipline ran as bare `python3`, which a login shell resolves to day_trader_pro/venv (~/.bashrc sources
+#   its activate) and a non-login shell to /usr/bin/python3 (no numpy / pytz / tzdata): the same tree measured 4 red under
+#   the venv and 77 red under /usr/bin/python3, so a land from a non-login shell went red on environment, not content,
+#   and the land command carried a PATH=venv prefix as the mitigation. Now LAND_PY=/home/ubuntu/day_trader_pro/venv/bin/python
+#   (a fixed path, never a knob) runs all four; when it is not executable the land is REFUSED before anything is
+#   extracted ("THE LAND INTERPRETER IS MISSING") - never a silent fall back to python3. The re-run hint names it too.
+#   Gate tests/check_land_sh.py v1.17 VP1-VP4 (a CHECK that fails unless it runs in the venv lands with /usr/bin first on
+#   PATH; the maps and both tools run under it; a missing interpreter refuses; the v1.21 bare python3 restored is red).
 # v1.21 (2026-11-28) — dtp r594 / LAND.14 (mirrors OTV5 land.sh v5.6, r169). STAGING IS REMOVED ONLY WHEN IT IS A STAGING DIRECTORY, THE LANDER REFUSES TO RUN FROM INSIDE A CHECKOUT, AND GIT'S
 #   LOCAL ENVIRONMENT IS CLEARED (CTL-0004, the operator's yes 2026-11-28). Measured in a sandbox (CTL-0004 harness): run
 #   from a checkout the re-exec set STAGE=/tmp and, with a /tmp/<half>/land.spec present, the success path ran
@@ -360,7 +370,7 @@
 #   DEL    <path>                            REMOVED from the repo (v1.4)
 #   POS    <path>|<literal string>          must be present after extraction
 #   NEG    <path>|<literal string>          must be ABSENT after extraction
-#   CHECK  <path>                           a SCRIPT PATH, run as `python3 <p>`
+#   CHECK  <path>                           a SCRIPT PATH, run as `$LAND_PY <p>` (v1.22: the control venv)
 #   ORDER  <n>                              half sequencing within one archive
 #
 # 🔴 v1.3 — POS/NEG ARE FIXED STRINGS (`grep -qF`), NOT PATTERNS. They were
@@ -483,6 +493,16 @@ declare -a COMMITTED=()    # v1.2 — repos this run committed to, in order
 if git -C "$STAGE" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "  🔴 REFUSED: the staging directory $STAGE is inside a git checkout."
   echo "     Run the archive's root land.sh via dtp tools/deploy.sh:  bash /home/ubuntu/day_trader_pro/tools/deploy.sh"
+  exit 1
+fi
+
+# ── CHK.9 (v1.22) — ONE INTERPRETER FOR EVERYTHING THE LANDER RUNS ──────────────────────────────────────────────
+# A fixed path, not PATH's python3: a non-login shell resolves python3 to /usr/bin/python3 (no numpy / pytz / tzdata)
+# and the same tree went 4 red -> 77 red. Missing = refused here, before any extract; never a fall back.
+LAND_PY=/home/ubuntu/day_trader_pro/venv/bin/python
+if [ ! -x "$LAND_PY" ]; then
+  echo "  🔴 REFUSED: THE LAND INTERPRETER IS MISSING ($LAND_PY is not executable)."
+  echo "     Every CHECK runs under the control venv (CHK.9); rebuild it before landing. Nothing was extracted."
   exit 1
 fi
 
@@ -784,13 +804,13 @@ land_one() {
     # The general rule: a CHECK is arbitrary code and gets a clean slate of
     # everything that names this delivery.
     pb_step "$(basename "$chk")"
-    if ( cd "$repo" && env -u LAND_ARCHIVE -u LAND_STAGE python3 "$chk" </dev/null ) >/dev/null 2>&1; then
+    if ( cd "$repo" && env -u LAND_ARCHIVE -u LAND_STAGE "$LAND_PY" "$chk" </dev/null ) >/dev/null 2>&1; then
       pb_clear
       echo "  check: $chk PASS"
     else
       pb_clear
       echo "  🔴 CHECK FAILED: $chk"
-      echo "     re-run it yourself:  cd $repo && python3 $chk"
+      echo "     re-run it yourself:  cd $repo && $LAND_PY $chk"
       die "A DECLARED CHECK DID NOT PASS"; return 1
     fi
   done 3< <(grep '^CHECK' "$spec")
@@ -820,12 +840,12 @@ land_one() {
   # Detected, not assumed: dtp carries neither, and "not applicable" must
   # never look like "passed" (the CV.1 failure).
   if [ -f "$repo/tests/gen_file_map.py" ]; then
-    python3 tests/gen_file_map.py >/dev/null 2>&1 || { die "FILE MAP regeneration failed"; return 1; }
+    "$LAND_PY" tests/gen_file_map.py >/dev/null 2>&1 || { die "FILE MAP regeneration failed"; return 1; }
     pb_step "file map"; pb_clear
     echo "  file map: regenerated"
   fi
   if [ -f "$repo/tests/gen_write_map.py" ]; then
-    python3 tests/gen_write_map.py >/dev/null 2>&1 || { die "WRITE MAP regeneration failed"; return 1; }
+    "$LAND_PY" tests/gen_write_map.py >/dev/null 2>&1 || { die "WRITE MAP regeneration failed"; return 1; }
     pb_step "write map"; pb_clear
     echo "  write map: regenerated"
   fi
@@ -869,7 +889,7 @@ land_one() {
   if [ -z "$sp" ]; then
     die "check_shell_parses.py NOT FOUND — cannot confirm the shell parses."; return 1
   fi
-  python3 "$sp/tools/check_shell_parses.py" --repo "$repo" \
+  "$LAND_PY" "$sp/tools/check_shell_parses.py" --repo "$repo" \
     || { die "SHELL PARSE FAILED — a .sh in $repo does not parse (see above)."; return 1; }
 
   local ld=""
@@ -879,7 +899,7 @@ land_one() {
   if [ -z "$ld" ]; then
     die "check_land_discipline.py NOT FOUND — cannot confirm the bookkeeping."; return 1
   fi
-  python3 "$ld/tools/check_land_discipline.py" --repo "$repo" --rev "$rev" \
+  "$LAND_PY" "$ld/tools/check_land_discipline.py" --repo "$repo" --rev "$rev" \
     || { die "LAND DISCIPLINE FAILED"; return 1; }
 
   # ── STAGE BY NAME (v1.1) ────────────────────────────────────────────────

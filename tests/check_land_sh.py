@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# day_trader_pro/tests/check_land_sh.py — v1.16
+# day_trader_pro/tests/check_land_sh.py — v1.17
+# v1.17 (2026-12-13) — dtp r611 / CHK.9 (REC-20261127-8). VP1-VP4 pin land.sh v1.22's one interpreter: VP1 a CHECK that
+#   exits 3 unless it runs inside a venv lands with PATH=/usr/bin:/bin (python3 = /usr/bin/python3); VP2 no non-comment
+#   line of the lander runs bare python3, and a fixture tests/gen_file_map.py records that it ran in the venv; VP3 a
+#   lander whose LAND_PY is not executable REFUSES ("THE LAND INTERPRETER IS MISSING"), HEAD and the payload untouched;
+#   VP4 the fixture bites: the v1.21 bare python3 restored on the CHECK line refuses VP1's world. SK1b / SK2's mutants
+#   follow the CHECK line's new text. Born red on land.sh v1.21 at VP1-VP4.
 # v1.16 (2026-11-28) — dtp r594 / LAND.14 (mirrors OTV5 check_land_spec_parse v5.3 L21-L30). RX1-RX10 drive CTL-0004's
 #   scenarios through a COPY of the lander with every /tmp/ rewritten into a fake root (refused if a bare /tmp/ survives),
 #   HOME / TMPDIR / git's global config fake, canaries in the fake /tmp and HOME: RX1 the deploy.sh shape lands and
@@ -515,6 +521,57 @@ def _rx():
     _mf = _hz("F2", _m_unset) if _m_unset != _src56 else {}
     check("RX10 mutant (git's local environment not cleared): F2 pushes a tree missing the tracked files",
           _m_unset != _src56 and _mf.get("contained") and not (_FULL <= set(_mf["pushed"])), f"pushed={_mf.get('pushed')}")
+
+
+VENV_CHK = {"tests/venv.py": "import sys\nsys.exit(0 if sys.prefix != sys.base_prefix else 3)\n"}
+VP_SPEC = [l for l in GOOD if not l.startswith("CHECK ")] + ["CHECK tests/venv.py"]
+_BARE_CHK = 'env -u LAND_ARCHIVE -u LAND_STAGE python3 "$chk" </dev/null )'
+_VENV_LINE = 'env -u LAND_ARCHIVE -u LAND_STAGE "$LAND_PY" "$chk" </dev/null )'
+
+
+def _vp():
+    """CHK.9 (v1.17) — every python the lander runs is the control venv, whatever PATH says."""
+    src = open(LAND, encoding="utf-8").read()
+    bare_path = dict(PATH="/usr/bin:/bin")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo, stage = _world(tmp, VP_SPEC, extra=dict(VENV_CHK, **{
+            "tests/gen_file_map.py": "import os, sys\nopen(os.path.join(os.environ['HOME'], 'gen_prefix'), 'w')"
+                                     ".write('venv' if sys.prefix != sys.base_prefix else 'bare')\n"}))
+        r = _run(f'bash "{stage}/land.sh" half', env=_clean_env(HOME=home, **bare_path))
+        out = r.stdout + r.stderr
+        check("VP1 a CHECK that fails outside a venv lands with PATH=/usr/bin:/bin (CHECK runs under LAND_PY)",
+              r.returncode == 0 and "r999" in _head(repo) and "check: tests/venv.py PASS" in out,
+              f"rc={r.returncode} {out[-240:]}")
+        gp = os.path.join(home, "gen_prefix")
+        got = open(gp).read() if os.path.exists(gp) else "not run"
+    code = [l for l in src.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    bare = [l.strip() for l in code if re.search(r'(^|[\s(])python3\s', l)]
+    check("VP2 no lander line runs bare python3, and the FILE MAP generator ran in the venv",
+          not bare and got == "venv", f"bare={bare[:3]} gen={got}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo, stage = _world(tmp, VP_SPEC, extra=VENV_CHK)
+        mut = src.replace("\nLAND_PY=/home/ubuntu/day_trader_pro/venv/bin/python\n",     # the assignment, not a comment
+                          "\nLAND_PY=/nonexistent/venv/bin/python\n", 1)
+        with open(os.path.join(stage, "land.sh"), "w", encoding="utf-8") as f:
+            f.write(mut)
+        b1 = _head(repo)
+        r = _land(home, stage)
+        out = r.stdout + r.stderr
+        thing = open(os.path.join(repo, "thing.py")).read()
+        check("VP3 a missing LAND_PY REFUSES before any extract (THE LAND INTERPRETER IS MISSING), HEAD untouched",
+              mut != src and r.returncode != 0 and "THE LAND INTERPRETER IS MISSING" in out
+              and _head(repo) == b1 and "OLD_LINE = 1" in thing,
+              f"mutated={mut != src} rc={r.returncode} {out[-200:]}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo, stage = _world(tmp, VP_SPEC, extra=VENV_CHK)
+        mut = src.replace(_VENV_LINE, _BARE_CHK, 1)
+        with open(os.path.join(stage, "land.sh"), "w", encoding="utf-8") as f:
+            f.write(mut)
+        b1 = _head(repo)
+        r = _run(f'bash "{stage}/land.sh" half', env=_clean_env(HOME=home, **bare_path))
+        check("VP4 the fixture bites: the v1.21 bare python3 CHECK line refuses VP1's world",
+              mut != src and r.returncode != 0 and _head(repo) == b1,
+              f"mutated={mut != src} rc={r.returncode}")
 
 
 def main():
@@ -1290,7 +1347,7 @@ def main():
     _src = open(LAND, encoding="utf-8").read()
     _old_loop = (_src.replace("read -r -u 3 line", "read -r line", 1)
                      .replace("done 3< <(grep '^CHECK'", "done < <(grep '^CHECK'", 1)
-                     .replace('python3 "$chk" </dev/null )', 'python3 "$chk" )', 1))
+                     .replace('"$LAND_PY" "$chk" </dev/null )', '"$LAND_PY" "$chk" )', 1))   # v1.17: CHK.9's text
     _reverted = _old_loop.replace('if [ "$nchk" != "$ndecl" ]; then', "if false; then", 1)
     _mut_ok = _old_loop != _src and _reverted != _old_loop and "read -r -u 3 line" not in _old_loop
 
@@ -1324,6 +1381,7 @@ def main():
               _mut_ok and r.returncode != 0 and "CHECK COUNT MISMATCH" in out and _head(repo) == b1,
               f"mutation applied={_mut_ok} rc={r.returncode} head_moved={_head(repo) != b1} {out[-200:]}")
 
+    _vp()                                   # v1.17 (CHK.9)
     _rx()                                   # v1.16 (LAND.14)
     print()
     if _fails:
