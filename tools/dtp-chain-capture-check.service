@@ -1,0 +1,13 @@
+[Unit]
+Description=nightly option-chain snapshot: read the day's manifest from S3 (GetObject only) (dtp r614 / CHAIN.1) - NOT INSTALLED BY THE LAND
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/day_trader_pro
+# One CHAIN_CAPTURE line (OK / PARTIAL / MISSING / UNREADABLE) to the journal and ~/reviews/chain_capture/status.jsonl.
+# Record only, no page. A miss exits 1, so `systemctl status` shows it failed.
+ExecStart=/home/ubuntu/day_trader_pro/venv/bin/python /home/ubuntu/day_trader_pro/tools/chain_capture_ctl.py check
+TimeoutStartSec=120

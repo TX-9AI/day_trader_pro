@@ -1,0 +1,8 @@
+# NIGHTLY ROSTER CHAIN-CAPTURE UNIVERSE (CONTROL 2026-12-13, REC-20261206-4, the operator's yes 2026-12-12: "free nightly
+# chain capture roster+SMH/XLK/DIA (no purchase)"). The nine roster boxes plus SMH, XLK and DIA. Broker REST only (no
+# purchase, no streamer session). Pass with --universe universe_roster.txt. One symbol per line or space-separated;
+# '#' starts a comment.
+# --- roster (the nine boxes) ---
+QQQ SPX AMZN CVX GOOGL NFLX SOFI TSLA UNH
+# --- sector / index ETFs ---
+SMH XLK DIA

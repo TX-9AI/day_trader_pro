@@ -1,0 +1,11 @@
+[Unit]
+Description=nightly option-chain snapshot manifest check: 16:40 ET weekdays (dtp r614 / CHAIN.1)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 16:40:00 America/New_York
+AccuracySec=30s
+Persistent=false
+Unit=dtp-chain-capture-check.service
+
+[Install]
+WantedBy=timers.target
