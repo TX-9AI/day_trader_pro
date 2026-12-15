@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/dxlink_probe.py — v1.3
+day_trader_pro/tools/dxlink_probe.py — v1.4
+v1.4  2026-12-15  dtp r613 / FEED.14b — THE NODES ARE PROBED IN PARALLEL, SO 9 DEAD NODES NO LONGER TIME THE UNIT OUT.
+      REC-20261214-7: dtp-dxlink-probe.service failed on control 2026-12-14 16:30 ET - about 22 nodes were probed one
+      after another, 9 of them dead at the 5 s connect timeout, and the run passed TimeoutStartSec=50. run() now probes
+      through probe_all(): a ThreadPoolExecutor of at most WORKERS (8) threads, the SAME per-node TIMEOUT_S, the same
+      prober(ip) call; executor.map returns the results in the input order, so the results dict, the status file, the
+      transition messages and every printed line are identical in content and order to the sequential v1.3. The unit's
+      TimeoutStartSec is 180 (the operator's 12-14 drop-in, now in tools/dtp-dxlink-probe.service too); worst_case_s()
+      is the bound it must clear. Gate NEW tests/check_dxlink_probe_parallel.py PP1-PP8.
 v1.3  2026-11-08  dtp r539 / TIMER.1 — THE PER-MINUTE FEED TRIAGE IS GONE, SO ITS FILES ARE TOO. The operator,
       2026-11-08: "I absolutely hate it ... It should be reactionary, by event type—not run every minute looking for
       problems." tools/feed_triage.py is deleted; a transition line now goes straight to control's alert router
@@ -54,6 +62,7 @@ Proposed schedule (NOT installed): every 60 s 09:00-16:05 ET on trading days, ev
 """
 import argparse
 import base64
+import concurrent.futures
 import glob
 import json
 import os
@@ -67,7 +76,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
 
-__version__ = "1.3"
+__version__ = "1.4"
 
 HOST = "tasty-openapi-dxlink-md-ws.dxfeed.com"
 PORT = 443
@@ -82,6 +91,12 @@ OTV5_DIR = os.environ.get("DTP_OTV5_DIR", os.path.expanduser("~/OTV5"))
 SEED_PATH = os.environ.get("DTP_DXLINK_SEED", os.path.join(OTV5_DIR, "data", "dxlink_nodes_seed.json"))
 NODES_PREFIX = "fleet/dxlink_nodes"
 UP_STATES = ("up",)
+# v1.4 (r613): the parallel probe. WORKERS bounds the threads; one probe's worst case is three TIMEOUT_S waits
+# (connect, TLS, status read); DESIGN_MAX_NODES is the node count the unit's TimeoutStartSec is sized for (22 seen on
+# 2026-12-14); DISCOVERY_S covers candidates() before any probe (S3 5 s connect + 10 s read, auth DNS 5 s, 3 lookups).
+WORKERS = 8
+DESIGN_MAX_NODES = 32
+DISCOVERY_S = 30
 
 
 def _v4(ip):
@@ -413,11 +428,29 @@ def enqueue(text, source="dxlink_probe"):
     return alert_router.post_status("info", text)
 
 
+def worst_case_s(nodes=DESIGN_MAX_NODES, workers=WORKERS, timeout=TIMEOUT_S):
+    """Seconds one run can take when every node hangs to its full timeout: discovery + ceil(nodes/workers) waves of
+    three TIMEOUT_S waits each. tools/dtp-dxlink-probe.service's TimeoutStartSec must clear this (the gate pins it)."""
+    waves = -(-int(nodes) // max(1, int(workers)))
+    return DISCOVERY_S + waves * 3 * float(timeout)
+
+
+def probe_all(ips, prober=probe, workers=WORKERS):
+    """{ip: prober(ip)} for every ip, probed concurrently by at most `workers` threads. executor.map yields in input
+    order, so the dict's order is the input order - exactly the v1.3 sequential comprehension's."""
+    ips = list(ips)
+    if not ips:
+        return {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(int(workers), len(ips))),
+                                               thread_name_prefix="dxprobe") as pool:
+        return dict(zip(ips, pool.map(prober, ips)))
+
+
 def run(dry=False, prober=probe, cand=None, now=None, status_path=None, enqueue=None):
     prev = load_status(status_path)
     found, notes = cand if cand is not None else candidates(prev)
     now = now or time.time()
-    results = {ip: prober(ip) for ip in found}
+    results = probe_all(found, prober)
     new, msgs = update(prev, results, now, sources=found, notes=notes)
     for ip in sorted(results):
         r = results[ip]

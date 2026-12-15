@@ -7,4 +7,6 @@ Type=oneshot
 User=ubuntu
 WorkingDirectory=/home/ubuntu/day_trader_pro
 ExecStart=/home/ubuntu/day_trader_pro/venv/bin/python /home/ubuntu/day_trader_pro/tools/dxlink_probe.py
-TimeoutStartSec=50
+# r613 / FEED.14b: 180, the operator's 2026-12-14 drop-in (timeout.conf), kept here so a reinstall does not lose it;
+# it must clear dxlink_probe.worst_case_s() (tests/check_dxlink_probe_parallel.py PP6).
+TimeoutStartSec=180
