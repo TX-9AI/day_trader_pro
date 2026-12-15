@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/eod_conductor_v2.py — v2.22
+day_trader_pro/eod_conductor_v2.py — v2.23
+v2.23 2026-12-13 — dtp r612 / RPT.35 (REC-20261203-8, the operator's yes 2026-12-08) — THE REPORTS WAIT FOR A FLAGGED
+      KNOWN-BAD ROW'S CORRECTION. 2026-10-27 the 16:05 PNL and R_LEDGER reports carried CVX 006f6eca at EOD.3's 1.25
+      (-$2,606 for the day) because the correction to 4.28 came after the drain. After the takedown, _run_close asks
+      known_bad.open_flags(today) (NEW known_bad.py v1.0, ~/reviews/known_bad/<day>.jsonl): any open flag HOLDS the P&L
+      headline and the eod_analysis run (logged REPORTS HELD, one notify naming the rows, a "held" event recorded); the
+      close - drain, verify, takedown, the DONE verdict and the rc - is never held, and nothing sleeps under the fleet
+      lock. `known_bad.py release DAY` runs the same reports (NEW run_reports(date), the code that was inline here,
+      unchanged) once every flag for the day is resolved. No flag (every night so far) = exactly the old path.
+      Gate tests/check_known_bad.py KB1-KB8.
 v2.22 2026-12-01 — dtp r591 / JOURNAL.1 — THE BOX'S FULL-DAY optionsbot JOURNAL COMES TO CONTROL, AND THE FEED'S JOURNAL
       AROUND EVERY BLIND (REC-20261130-6 and the cash-readiness row of 2026-11-30; the operator, 2026-11-30: "Yes to all").
       The full INFO bot log lived only in each box's journald, capped at 200M (CVX 196M used, oldest line 11-09: about
@@ -233,6 +242,7 @@ import config                                                   # noqa: E402
 import ec2ops                                                   # noqa: E402
 import fleet                                                    # noqa: E402
 import instance_registry                                        # noqa: E402
+import known_bad                                                # noqa: E402  v2.23 RPT.35
 import ssh_util                                                 # noqa: E402
 import ettime                                            # noqa: E402
 import market_calendar                                         # noqa: E402
@@ -1330,21 +1340,48 @@ def _run_close(running, date, dry, a) -> int:
     # eod_report on control at 16:15. Two answers to one question, and if they
     # disagreed nothing noticed. One source now, and it reads S3 — so it works
     # with every box already stopped, which is the whole point.
-    if not dry:
+    # v2.23 (RPT.35): a flagged known-bad row for today HOLDS both report steps (never the close above).
+    hold = [] if dry else known_bad.open_flags(date)
+    if hold:
+        _log("REPORTS", f"HELD: {len(hold)} known-bad row(s) not corrected: "
+                        + ", ".join(f"{f.get('symbol')} {f.get('trade_id')}" for f in hold))
         try:
-            import pnl_s3
-            dates = [date]
-            per_day, per_sym, tot = pnl_s3.collect(dates)
-            text = pnl_s3.render(dates, per_day, per_sym, tot)
-            print(text.replace("*", "").replace("`", ""))
-            _notify(text)
+            known_bad.mark_held(date, [f.get("trade_id") for f in hold])
         except Exception as exc:                               # noqa: BLE001
-            # ⚠️ A P&L FAILURE MUST NOT MASK THE CLOSE. The takedown already
-            # happened and its verdict is the important one; this says the
-            # report failed rather than pretending the day was flat.
-            _log("PNL", f"warehouse P&L unavailable: {exc}")
-            _notify(f"⚠️ EOD {date}: boxes closed, but the warehouse P&L "
-                    f"could not be read: {exc}")
+            _log("REPORTS", f"could not record the hold: {exc}")
+        _notify(known_bad.hold_line(date, hold))
+    elif not dry:
+        run_reports(date)
+
+    _log("DONE", f"{len(ok)} verified and stopped · {len(held)} HELD UP")
+    if held and not dry:
+        _notify(f"⚠️ EOD {date}: {len(held)} box(es) HELD UP — data not "
+                f"verified in S3: {', '.join(sorted(held))}. They are still "
+                f"running.")
+    elif not dry:
+        _log("DONE", f"all {len(ok)} box(es) verified against S3 and stopped")
+    # ⚠️ NON-ZERO ONLY WHEN A BOX IS HELD. A held box is the one condition that
+    # needs a human tonight.
+    return 1 if held else 0
+
+
+def run_reports(date) -> None:
+    """The close's two report steps, in order: the P&L headline, then the eod_analysis run (v2.23: moved here
+    unchanged from _run_close so known_bad.release runs exactly what a hold skipped). Never raises."""
+    try:
+        import pnl_s3
+        dates = [date]
+        per_day, per_sym, tot = pnl_s3.collect(dates)
+        text = pnl_s3.render(dates, per_day, per_sym, tot)
+        print(text.replace("*", "").replace("`", ""))
+        _notify(text)
+    except Exception as exc:                               # noqa: BLE001
+        # ⚠️ A P&L FAILURE MUST NOT MASK THE CLOSE. The takedown already
+        # happened and its verdict is the important one; this says the
+        # report failed rather than pretending the day was flat.
+        _log("PNL", f"warehouse P&L unavailable: {exc}")
+        _notify(f"⚠️ EOD {date}: boxes closed, but the warehouse P&L "
+                f"could not be read: {exc}")
 
     # ── 5 ─ THE REPORTS, ORDERED, NOT TIMED ─────────────────────────────
     # 🔑 THE CONDUCTOR KNOWS WHEN THE CLOSE IS DONE, so it starts the reports
@@ -1358,27 +1395,15 @@ def _run_close(running, date, dry, a) -> int:
     # ⚠️ A REPORT FAILURE MUST NOT CHANGE THE CLOSE'S VERDICT. The takedown
     # already happened and its result is the one that matters, so this is
     # wrapped and its rc is not propagated.
-    if not dry:
-        try:
-            import eod_analysis
-            _log("REPORTS", "starting the analysis run (reads S3; boxes are off)")
-            eod_analysis.run(date, dry=False)
-        except Exception as exc:                               # noqa: BLE001
-            _log("REPORTS", f"analysis failed: {exc}")
-            _notify(f"⚠️ EOD {date}: the close completed, but the report run "
-                    f"failed: {exc}. Re-run devtools item 56 — it reads S3 and "
-                    f"is safe to run any time.")
-
-    _log("DONE", f"{len(ok)} verified and stopped · {len(held)} HELD UP")
-    if held and not dry:
-        _notify(f"⚠️ EOD {date}: {len(held)} box(es) HELD UP — data not "
-                f"verified in S3: {', '.join(sorted(held))}. They are still "
-                f"running.")
-    elif not dry:
-        _log("DONE", f"all {len(ok)} box(es) verified against S3 and stopped")
-    # ⚠️ NON-ZERO ONLY WHEN A BOX IS HELD. A held box is the one condition that
-    # needs a human tonight.
-    return 1 if held else 0
+    try:
+        import eod_analysis
+        _log("REPORTS", "starting the analysis run (reads S3; boxes are off)")
+        eod_analysis.run(date, dry=False)
+    except Exception as exc:                               # noqa: BLE001
+        _log("REPORTS", f"analysis failed: {exc}")
+        _notify(f"⚠️ EOD {date}: the close completed, but the report run "
+                f"failed: {exc}. Re-run devtools item 56 — it reads S3 and "
+                f"is safe to run any time.")
 
 
 if __name__ == "__main__":
