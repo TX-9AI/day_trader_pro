@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_daily_recap.py  v1.16
+day_trader_pro/tests/check_daily_recap.py  v1.17
+v1.17 2026-12-21  dtp r617 / BOXF.10 (daily_brief v1.13: a data-only box is off the brief's roster; pinned by
+      tests/check_data_only_boxes.py B2). R11 wants daily_brief v1.13. Same checks otherwise.
 v1.16 2026-12-09  dtp r608 / SEAL.1 (daily_recap v1.10, the prompt v1.12: the recap's code picks each proposal's sealed
       span; pinned by tests/check_seal_span.py S1-S6). R23 wants the prompt v1.12. Same checks otherwise.
 v1.15 2026-12-09  dtp r606 / SCORE.2 (daily_brief v1.12: the scoreboard block shows the paper exit fills; pinned by
@@ -661,11 +663,11 @@ try:
     comp = True
 except py_compile.PyCompileError:
     comp = False
-ck("R11", comp and "daily_brief.py  v1.12" in gs and 'NOTES_DIR = os.path.expanduser("~/reviews/daily_brief/notes")' in gs
+ck("R11", comp and "daily_brief.py  v1.13" in gs and 'NOTES_DIR = os.path.expanduser("~/reviews/daily_brief/notes")' in gs
    and "--facts" in gs and "--summary-json" in gs and "/home/ubuntu/venvs/daily_brief" in gs
    and not os.path.exists(os.path.join(TOOLS, "venv")) and not os.path.exists(os.path.join(TOOLS, "notes"))
    and "11-20 showed" not in gs and os.path.exists(os.path.join(TOOLS, "daily_brief.requirements.txt")),
-   "tools/daily_brief.py v1.12 compiles; notes under ~/reviews/daily_brief/notes; no venv or notes in the repo")
+   "tools/daily_brief.py v1.13 compiles; notes under ~/reviews/daily_brief/notes; no venv or notes in the repo")
 
 # ── R12 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 _r12q = os.path.join(TMP, "q12.md")

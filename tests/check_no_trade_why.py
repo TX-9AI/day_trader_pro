@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_no_trade_why.py  v1.1
+day_trader_pro/tests/check_no_trade_why.py  v1.2
+v1.2  2026-12-21  dtp r617 / BOXF.10 (daily_brief v1.13: a data-only box is off the brief's roster). W13 wants daily_brief
+      v1.13; its fixtures name no data-only box, so every other assertion is unchanged (the data-only drop is
+      tests/check_data_only_boxes.py's).
 v1.1  2026-12-09  dtp r606 / SCORE.2 (daily_brief v1.12: the scoreboard block shows the paper exit fills). W13 wants
       daily_brief v1.12. Same checks otherwise.
 v1.0  2026-12-08  dtp r604 / BRIEF.13 (REC-20261208-1) — new. The operator, 2026-12-08: every fleet symbol's 5-minute chart
@@ -276,7 +279,7 @@ def main():
     i_tr = src.find("for s in order:\n        block = [P(f\"{s}  ·  {len(by_sym[s])} trade(s)")
     i_un = src.find("for s in untraded:\n        nt = no_trade.get(s)")
     i_dt = src.find('st.append(P("Day totals", "h2"))')
-    ok_src = ("daily_brief.py  v1.12" in src and "import no_trade_why as NTW" in src and "def fleet_roster(day" in src
+    ok_src = ("daily_brief.py  v1.13" in src and "import no_trade_why as NTW" in src and "def fleet_roster(day" in src
               and '"roster": roster, "roster_src": roster_src, "untraded": untraded, "no_trade": no_trade' in src
               and '"no_trade": {s: {"lines": v["lines"]' in src and 0 < i_tr < i_un < i_dt)
     out13, out14 = "", ""

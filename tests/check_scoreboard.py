@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_scoreboard.py  v1.2
+day_trader_pro/tests/check_scoreboard.py  v1.3
+v1.3  2026-12-21  dtp r617 / BOXF.10 (daily_brief v1.13: a data-only box is off the brief's roster). SB10 wants daily_brief
+      v1.13. Same checks otherwise.
 v1.2  2026-12-09  dtp r606 / SCORE.2 (REC-20261207-4; tools/scoreboard.py v1.1, daily_brief v1.12). SB10 wants daily_brief
       v1.12. NEW (BORN RED on 54508cb, r604):
   SB15 PAPER EXIT FILLS: a paper trade with 12-07 UNH's real shape (exit_submit_ts 14:47:03.930, 229 exit orders 2-4 s
@@ -318,7 +320,7 @@ def main():
     try:
         src = read(os.path.join(TOOLS, "daily_brief.py"))
         i_sb, i_hl = src.find("st.extend(scoreboard_block(day))"), src.find('if notes.get("headline"):')
-        ok_src = "daily_brief.py  v1.12" in src and 0 < i_sb < i_hl and "def scoreboard_block(day):" in src
+        ok_src = "daily_brief.py  v1.13" in src and 0 < i_sb < i_hl and "def scoreboard_block(day):" in src
         r10 = os.path.join(TMP, "r10")
         rows, left = SB.trade_rows(day, [rec("QQQ", "RunawayContinuation", "long", 50.0, iso(day, 9, 43),
                                              iso(day, 10, 0, 30), 101.6)], lambda s: lb)

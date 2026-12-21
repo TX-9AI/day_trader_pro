@@ -1,4 +1,11 @@
-# day_trader_pro/config.py — v0.3.0
+# day_trader_pro/config.py — v0.4.0
+# v0.4.0 (2026-12-21) — dtp r617 / BOXF.10 (control's half of OTV5 r210). DATA_ONLY_BOXES: a box that is TAGGED, WOKEN
+#   and RECORDED but never trades. The operator, 2026-12-21: "Consider culling SOFI. We added it to test order fills on
+#   a cheap stock. Not to actually day trade it." / "I agree". SOFI's own box flags (OTV5 deploy/box_flags/SOFI park =
+#   off, runaway = off) stop its entries; this table takes it off the TRADING reports (the daily brief's roster charts
+#   and "why no trade", brief_sigint's traded panel) from its day on. NOT read by the wake, the bake, the close, the
+#   harvest, the S3 sweep, the dxlink assignment or the chain capture: SOFI stays in UNIVERSE (the reporting / morning
+#   brief list and the wake's last resort) and on the tag. Its history stays in every figure. Box -> ET day.
 # v0.3.0 (2026-12-05) — dtp r599 / WAKE.1. NO FLOOR, NO DISCRETIONARY. The operator, 2026-12-04: "No floor. No
 #   discretionary. Every tagged instance wakes & trades." (REC-20261204-5.) ALWAYS_ON (the SPX + QQQ floor a blind
 #   discovery woke), MAX_DISCRETIONARY and the selection model setting (MODEL / DTP_MODEL, MODEL_MAX_TOKENS /
@@ -129,6 +136,24 @@ RETIRED_BOXES = {
     "NVDA": "2026-11-27", "AMD": "2026-11-27", "META": "2026-11-27", "CRM": "2026-11-27", "AVGO": "2026-11-27",
     "AAL": "2026-11-27",
 }
+# 2026-12-21 — r617 (BOXF.10): DATA-ONLY BOXES. Tagged, woken at 09:15, the bot runs and records (feed store, S3 push)
+# and SOFI hosts the nightly chain snapshot (r614) - but no setup trades there (OTV5 r210 box flags). Readers that list
+# TRADING symbols (tools/daily_brief.fleet_roster, tools/brief_sigint PANEL) leave a data-only box out from its day on
+# (an earlier day reads as it did); a symbol that DID trade is always kept. Wake / data readers never read this.
+DATA_ONLY_BOXES = {
+    "SOFI": "2026-12-21",
+}
+
+
+def data_only_on(sym, day=None):
+    """r617 — True when `sym` is a data-only box on ET day `day` ("YYYY-MM-DD"; None = from its day on, i.e. now)."""
+    d = DATA_ONLY_BOXES.get(str(sym or "").upper())
+    return bool(d) and (day is None or str(day) >= d)
+
+
+def trading_boxes(syms, day=None):
+    """r617 — `syms` without the data-only boxes on `day` (order kept). The TRADING roster; never the wake's."""
+    return [s for s in syms if not data_only_on(s, day)]
 # 2026-09-29 — MU and PLTR RETIRED (operator: the two worst performers, to
 # preserve feed integrity) and TERMINATED. Their S3 history is KEPT — see
 # s3_sweep.ALWAYS_KEEP and strategy_registry.MAIN_BOXES.

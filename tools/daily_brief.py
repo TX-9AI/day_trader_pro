@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/daily_brief.py  v1.12  -  the post-trading-day brief (PDF) for any session.
+day_trader_pro/tools/daily_brief.py  v1.13  -  the post-trading-day brief (PDF) for any session.
+v1.13 2026-12-21  dtp r617 / BOXF.10 — A DATA-ONLY BOX IS OFF THE BRIEF'S ROSTER. The operator, 2026-12-21: "Consider
+      culling SOFI. We added it to test order fills on a cheap stock. Not to actually day trade it." / "I agree" (SOFI
+      comes off the trading roster and the daily brief; the box still wakes for data). fleet_roster() drops every
+      config.DATA_ONLY_BOXES box on or after its day unless it traded that day (a traded symbol is always kept), and
+      the roster source names it ("data-only, not charted: SOFI"); no chart and no "why no trade" for it. A day before
+      2026-12-21 reads exactly as before. Nothing else changes.
 v1.12 2026-12-09  dtp r606 / SCORE.2 (REC-20261207-4) — THE SCOREBOARD BLOCK SHOWS THE PAPER EXIT FILLS. After the trend /
       chop + R table: tools/scoreboard.py v1.1's exit_rows() (per box and FLEET, today and since 12-07: paper trades
       timed, exit decision to fill median / p90, exit orders median / p90, the slowest exit) and one line saying what
@@ -655,6 +661,14 @@ def fleet_roster(day, traded=()):
             src = (src + "; " if src else "") + f"the close's journal manifest for {day}"
         except OSError:
             src = (src + "; " if src else "") + "no roster file: the traded symbols only"
+    try:                                                     # v1.13 (r617): a data-only box is not a trading name
+        import config as _CFG                                # noqa: E402
+        _do = sorted(s for s in syms if _CFG.data_only_on(s, day) and s not in set(traded))
+    except Exception:                                        # noqa: BLE001 - unreadable: the roster as before
+        _do = []
+    if _do:
+        syms -= set(_do)
+        src = (src + "; " if src else "") + "data-only, not charted: " + ", ".join(_do)
     syms |= set(traded)
     syms.discard("VIX")
     return [s for s in INDEX_FIRST if s in syms] + sorted(s for s in syms if s not in INDEX_FIRST), src

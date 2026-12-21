@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/brief_sigint.py  v1.3
+day_trader_pro/tools/brief_sigint.py  v1.4
+v1.4  2026-12-21  dtp r617 / BOXF.10 — the traded panel leaves out the data-only boxes (config.trading_boxes: SOFI from
+      2026-12-21, the operator: "Not to actually day trade it."), so a brief call on SOFI reads "(not traded)" and SOFI is
+      never "TRADED BUT NOT SCORED". UNIVERSE itself is unchanged.
 v1.3  2026-12-05  dtp r599 / WAKE.1 — the traded panel is config.UNIVERSE (selector.py is deleted; its PANEL was that list).
 v1.2  2026-11-08  dtp r532 / OTV4DEP.1 - THE ONE WEIGHTING RULE IS READ FROM OTV5. `load_composite` put
       ~/options-trader-v4/tests on sys.path for `brief_bias_join`, which existed only in the frozen tree. OTV5 r82
@@ -94,7 +97,11 @@ FLOOR_SOURCE = "r336 · 2026-07-05..2026-09-10 · n=529 · POST-HOC, unconfirmed
 # a name we never trade is information, not an instruction — it is shown apart.
 try:
     from config import UNIVERSE as _PANEL
-    PANEL = set(_PANEL)
+    try:                                                        # v1.4 (r617): data-only boxes are not traded
+        from config import trading_boxes as _trading
+        PANEL = set(_trading(_PANEL))
+    except ImportError:
+        PANEL = set(_PANEL)
 except Exception:                                               # noqa: BLE001
     PANEL = set()
 
