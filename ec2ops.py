@@ -1,4 +1,7 @@
-# day_trader_pro/ec2ops.py — v0.1.6
+# day_trader_pro/ec2ops.py — v0.1.7
+# v0.1.7 (2026-12-21) — dtp r618 / BOX.10. describe_by_tag also carries "launch_time" (EC2's LaunchTime, ISO text, ''
+#   when absent): the power audit keys one page per box per INCIDENT on (instance id, launch time), so a box stopped
+#   and started again is a new incident and the same run of a box is never paged twice. Nothing else moves.
 # v0.1.6 (2026-11-08) — dtp r530 / OPS.76. A BOX THAT STOPS ITSELF IS SEEN. describe_by_tag carries EC2's own stop
 #   reason (StateReason.Code, StateTransitionReason). 2026-11-08 00:00 ET QQQ's midnight backstop
 #   (optbot-midnight-halt) powered it off from inside the OS, so nothing went through stop() and the ledger kept a
@@ -190,8 +193,20 @@ def describe_by_tag(key=None, value=None):
                 # r530: EC2's own account of the last stop (empty while running).
                 "state_reason_code": (inst.get("StateReason") or {}).get("Code", ""),
                 "state_transition_reason": inst.get("StateTransitionReason", "") or "",
+                # r618 / BOX.10: this run of the box (the power audit's incident key).
+                "launch_time": _launch_text(inst.get("LaunchTime")),
             }
     return out
+
+
+def _launch_text(v):
+    """EC2's LaunchTime (a datetime from boto3, or text) -> ISO text; '' when absent."""
+    if not v:
+        return ""
+    try:
+        return v.isoformat()
+    except AttributeError:
+        return str(v)
 
 
 def _mock_describe_by_tag(key, value):

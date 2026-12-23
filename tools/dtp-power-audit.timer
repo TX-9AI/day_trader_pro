@@ -7,8 +7,12 @@ Description=fleet power audit timer (hourly outside the trading window, ET)
 # overnight and weekends — the window in which tonight's box sat running for
 # 2h40m with nothing watching. systemd resolves America/New_York itself, so
 # DST needs no maintenance (same form as dtp-crashloop.timer).
+# r618 / BOX.10: the 00:05 run moves to 00:20 ET, after the box's 00:00 ET
+# midnight_halt has had time to stop it; that run is the halt's off-box proof
+# (a box still RUNNING then pages once). 17:05 is the stop point after the close.
 OnCalendar=*-*-* 17..23:05:00 America/New_York
-OnCalendar=*-*-* 00..08:05:00 America/New_York
+OnCalendar=*-*-* 00:20:00 America/New_York
+OnCalendar=*-*-* 01..08:05:00 America/New_York
 Persistent=false
 
 [Install]

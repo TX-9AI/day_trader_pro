@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_fleet_power_log.py  v1.4
+tests/check_fleet_power_log.py  v1.5
+v1.5  2026-12-21  dtp r618 / BOX.10 — P7 KEEPS ITS PAGING STATE AND LOCKS IN SCRATCH. fleet_power_audit v1.3 under
+      --notify reads and writes logs/power_paged.json (one page per incident) and is silent while
+      /tmp/claude-fleet.lock is held; P7 now passes --paged-file in its scratch dir and sets EXCUSE_LOCKS to a
+      scratch path nobody holds, so it neither writes the operator's state nor goes green-or-red on a live bake.
 v1.4  2026-11-14  AM.11 (brief 11-14 R8) — P6 TAKES ITS ACK FILE FROM SCRATCH TOO. It read the live
       logs/power_ack.txt, where Friday's study dispatch had acked SPX for 11-13, and went red on that.
 v1.3  2026-09-26  r439 / OPS.49 — P7 READ THE OPERATOR'S LIVE ACK FILE.
@@ -236,10 +240,14 @@ def main():
                 # quieter half: it goes red on a Saturday because of something
                 # the operator did on Thursday, and nothing in the failure
                 # says so.
+                rl = fpa.EXCUSE_LOCKS
+                fpa.EXCUSE_LOCKS = (os.path.join(tmp3, "fleet.lock"),)
                 fpa.main(["--log", led, "--notify",
-                          "--ack-file", os.path.join(tmp3, "ack.txt")])
+                          "--ack-file", os.path.join(tmp3, "ack.txt"),
+                          "--paged-file", os.path.join(tmp3, "paged.json")])
             finally:
                 fpa._now_et, fpa.ec2ops.describe_by_tag = rn, rd
+                fpa.EXCUSE_LOCKS = rl
             msgs = notify.captured()[before:]
             body = msgs[0] if msgs else ""
             ck("P7", bool(msgs) and "2 box(es)" in body,
