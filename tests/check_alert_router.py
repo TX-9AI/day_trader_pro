@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_alert_router.py  v1.6
+day_trader_pro/tests/check_alert_router.py  v1.7
+v1.7  2026-12-24  dtp r620 / BLIND.3 — A31's version pin follows alert_router to v0.5.6 (a blind episode closes every
+      alert it took; tests/check_blind_close.py BC1-BC8). Every A1-A31 assertion unchanged, none dropped.
 v1.6  2026-12-09  dtp r605 / SENDLOG.1 — the send log says whether a Telegram retry delivered (alert_router v0.5.5,
       REC-20261204-12).
   A31 (a) a SUM alert whose first two posts fail (a 502, then a raising post) and third succeeds -> two "send failed
@@ -1145,7 +1147,7 @@ def _sendlog1(ar):
     for k, v in out.items():
         for line in v:
             print("        sample(%s): %s" % (k, line))
-    check("A31", ok_a and ok_b and ok_c and ok_d and ok_tag and ar.__version__ == "0.5.5",
+    check("A31", ok_a and ok_b and ok_c and ok_d and ok_tag and ar.__version__ == "0.5.6",
           "a=%s %r b=%s %r c=%s d=%s tag=%s" % (ok_a, la, ok_b, nots, ok_c, ok_d, ok_tag))
 
 

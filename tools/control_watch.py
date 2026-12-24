@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/control_watch.py — v1.0
+day_trader_pro/tools/control_watch.py — v1.1
+v1.1  2026-12-24  dtp r620 / BLIND.3 (REC-20261223-9) — ROUTER-WATCH NO LONGER FAILS ON A BLIND EPISODE ITS BOX HAS
+      LEFT. 12-23 it failed 94 times from 12:58 to 16:04 ET on 11 BOT IS BLIND alerts the router took and never closed,
+      though every box ticked again after its 12:53 restart (alert_router v0.5.6 now closes them itself). undelivered()
+      no longer counts a BLD or SEE the router took when the same box has since sent a SEE (it sees again) or an UP (a
+      fresh bot process) - such an alert is over, not owed - which also covers spools written before v0.5.6 and a
+      router not yet restarted onto it. Every other alert the router took and did not deliver within UNDELIVERED_S
+      still counts, and the watch's confirm / push / remind / recovered behaviour and its rc are unchanged.
 v1.0  2026-12-03  dtp r596 / WATCH.1 — CONTROL'S MUST-NOT-MISS CHECKS RUN ON SYSTEMD TIMERS, NOT IN ONE CLAUDE SESSION.
       The operator, 2026-12-01: "Then we need to harden your persistence as well"; "yours and dev-pro's approach should
       be similar, if not identical in principle"; on the outside heartbeat: "You convinced me", "No preference, go
@@ -346,10 +353,15 @@ def cmd_live_check(day, no_post=False, trading_fn=None, deliver_fn=None, **injec
 
 
 # ── router-watch ────────────────────────────────────────────────────────────────────────────────────────────────────
+BLIND_CODES = ("BLD", "SEE")       # v1.1: an episode's alerts, over once the box sends a later SEE or UP
+OVERTAKE_CODES = ("SEE", "UP")
+
+
 def undelivered(router_dir, day, now_ts, max_age=UNDELIVERED_S):
-    """Alerts the router took (spool "in", via=control) with no "done" for longer than max_age -> [(box, code, at)]."""
+    """Alerts the router took (spool "in", via=control) with no "done" for longer than max_age -> [(box, code, at)].
+    v1.1: a BLD / SEE whose box has since sent a SEE or an UP is over, not owed, and is not counted."""
     p = os.path.join(router_dir, "spool-%s.jsonl" % day)
-    ins, done = {}, set()
+    ins, done, back = {}, set(), {}
     try:
         with open(p, encoding="utf-8", errors="replace") as fh:
             for ln in fh:
@@ -359,6 +371,8 @@ def undelivered(router_dir, day, now_ts, max_age=UNDELIVERED_S):
                     continue
                 if r.get("t") == "in":
                     rec = r.get("rec") or {}
+                    if rec.get("code") in OVERTAKE_CODES:               # v1.1: the box's latest SEE / UP
+                        back[r.get("box")] = max(back.get(r.get("box"), 0.0), float(r.get("at") or 0))
                     if rec.get("via", "control") == "direct":
                         continue
                     ins.setdefault("%s|%s" % (r.get("box"), rec.get("id")),
@@ -367,7 +381,8 @@ def undelivered(router_dir, day, now_ts, max_age=UNDELIVERED_S):
                     done.update(r.get("ids") or [])
     except OSError:
         return []
-    return sorted((v for k, v in ins.items() if k not in done and now_ts - v[2] > max_age), key=lambda v: v[2])
+    return sorted((v for k, v in ins.items() if k not in done and now_ts - v[2] > max_age
+                   and not (v[1] in BLIND_CODES and back.get(v[0], 0.0) > v[2])), key=lambda v: v[2])
 
 
 def router_problems(router_dir, day, now_ts):

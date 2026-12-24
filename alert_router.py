@@ -1,5 +1,27 @@
 #!/usr/bin/env python3
-# day_trader_pro/alert_router.py — v0.5.5
+# day_trader_pro/alert_router.py — v0.5.6
+# v0.5.6 (2026-12-24) — dtp r620 / BLIND.3 — A BLIND EPISODE LETS GO OF EVERY ALERT IT TOOK, AND A RESTARTED BOX IS NO
+#   LONGER BLIND (REC-20261223-9). 12-23 dtp-router-watch failed 94 times from 12:58 to 16:04 ET on 11 BOT IS BLIND
+#   alerts the router had taken (spool "in") and never closed (no "done"), though every box ticked again after its
+#   12:53 restart. The 09:37 BARS_STALE episode had announced all nine boxes and never heard a "Sight restored" (the
+#   boxes were restarted, and a fresh bot never says it sees again), so at 12:51 each box's new BLIND joined an episode
+#   that already counted it blind and announced: _blind() kept the record and scheduled nothing, the id was never
+#   carried by a message and never closed, and the episode sat until its 3-hour idle close at 15:53. Now:
+#     (1) every BLD an episode takes is owed a close (Episode.pending_ids): it rides the announce message (closed on
+#         send, as before), or it is closed in the spool ("done" with "closed": <why>, never sent) when the episode
+#         lets the box go without announcing it - a REPEAT BLIND of a box already announced blind ("blind_repeat";
+#         the operator already has it), a box that sees again before its announce ("recovered_before_announce"), a
+#         SEE that a new BLIND supersedes before its recovery line ("sight_superseded"), a single-box SEE the
+#         operator never heard the blind of ("sight_unannounced"), and a BLIND the box paged itself
+#         ("box_paged_itself");
+#     (2) a box's "OptionsBot STARTED" (UP) ends its blind in every episode: a fresh process is not blind until it
+#         says so, so its owed ids close ("bot_restarted"), it leaves the announced set, and its next BLIND is
+#         announced again ("+1 more BLIND"); nothing is sent for the restart itself (the UP digest says it);
+#     (3) a box that recovered and goes blind again in the same episode is announced again (it left the announced set
+#         at its recovery; before, it was silently re-counted).
+#   Each close is one decision row (blind_closed). Nothing else moves: what is sent, when, and to whom are as v0.5.5.
+#   The router-watch half (tools/control_watch v1.1) stops counting a BLIND or SEE the box has since overtaken with a
+#   SEE or an UP, for spools written before this. Gate NEW tests/check_blind_close.py BC1-BC8.
 # v0.5.5 (2026-12-09) — dtp r605 / SENDLOG.1 — THE LOG SAYS WHETHER A TELEGRAM RETRY DELIVERED (REC-20261204-12). A send
 #   that failed and was retried left only "send failed (..); retry N" lines, so nobody could tell from the log whether
 #   the message ever reached the operator. _send_due() now logs, with the alert id(s) (box|id, else the message label):
@@ -169,7 +191,7 @@ import alert_triage
 import config
 import ettime
 
-__version__ = "0.5.5"
+__version__ = "0.5.6"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 
@@ -293,6 +315,7 @@ class Episode:
         self.pending_recover = collections.OrderedDict()   # box -> SEE rec (or status)
         self.notes = []                               # status lines waiting to ride the next message
         self.sent_any = False
+        self.pending_ids = collections.OrderedDict()  # v0.5.6: box -> [box|id] of BLDs no message has carried yet
 
 
 class Router:
@@ -446,6 +469,8 @@ class Router:
 
     def _place(self, box, rec, now, feed="group"):
         code = rec.get("code", "MSG")
+        if code == "UP":                              # v0.5.6: a fresh bot process is not blind until it says so
+            self._end_blind_on_start(box, now)
         now_crit = feed == "now" or bool(CRIT_RE.search(rec.get("text", "")))     # v0.4.1: the triage's "now"
         cls = self._class(rec, now_crit)                                         # v0.5.0
         if code in EPISODE_CODES:
@@ -947,16 +972,54 @@ class Router:
                     return ep
         return None
 
+    def _close_ids(self, ids, why, box="", **kw):
+        """v0.5.6: alerts the router took and will never carry in a message are closed in the spool ("done" +
+        "closed": why), so nothing it took is left owed. One decision row per close."""
+        ids = [i for i in ids if i]
+        if not ids:
+            return
+        self._spool({"t": "done", "ids": list(ids), "closed": why})
+        self._decide("blind_closed", box, ids, why=why, **kw)
+
+    def _end_blind_on_start(self, box, now):
+        """v0.5.6: a box's UP (a fresh bot process) ends its blind in every episode; its owed ids close."""
+        for ep in list(self.episodes.values()):
+            if box not in ep.blind:
+                continue
+            ep.blind.pop(box, None)
+            ep.last = now
+            ids = list(ep.pending_ids.pop(box, []))
+            sup = ep.pending_recover.pop(box, None)
+            if sup and sup.get("id"):
+                ids.append("%s|%s" % (box, sup.get("id")))
+            ep.announced.discard(box)
+            if ids:
+                self._close_ids(ids, "bot_restarted", box, cause=ep.cause)
+            else:                                     # nothing owed (its BLIND went out): the record only
+                self._decide("blind_closed", box, [], why="bot_restarted", cause=ep.cause)
+            self.log("%s: bot restarted - no longer blind in the %s episode (%d still blind)"
+                     % (box, ep.cause, len(ep.blind)))
+
     def _blind(self, box, rec, now):
         cause = rec.get("cause") or "UNKNOWN"
         ep = self.episodes.get(("BLD", cause))
         if ep is None:
             ep = self.episodes[("BLD", cause)] = Episode(("BLD", cause), cause, now)
         ep.last = now
+        aid = "%s|%s" % (box, rec.get("id"))
+        sup = ep.pending_recover.pop(box, None)                     # v0.5.6: a SEE this BLIND overtakes is closed
+        if sup and sup.get("id"):
+            self._close_ids(["%s|%s" % (box, sup.get("id"))], "sight_superseded", box, cause=cause)
+        if box in ep.blind and box in ep.announced:                 # v0.5.6: a repeat of a blind already announced
+            ep.blind[box] = rec
+            self._close_ids([aid], "blind_repeat", box, cause=cause)
+            return
+        if box in ep.recovered:                                     # v0.5.6: blind again after its recovery: say so
+            ep.announced.discard(box)
         ep.blind[box] = rec
         ep.ever.setdefault(box, rec)
         ep.recovered.pop(box, None)
-        ep.pending_recover.pop(box, None)
+        ep.pending_ids.setdefault(box, []).append(aid)
         if not ep.announced and ep.due_announce is None:
             ep.due_announce = now + GROUP_HOLD_S
         elif ep.announced and box not in ep.announced and ep.due_announce is None:
@@ -1082,7 +1145,7 @@ class Router:
             return
         recs = {b: ep.blind[b] for b in new}
         boxes = self.order(new)
-        ids = ["%s|%s" % (b, recs[b].get("id")) for b in boxes]
+        ids = [i for b in boxes for i in (ep.pending_ids.pop(b, None) or ["%s|%s" % (b, recs[b].get("id"))])]
         routed = [b for b in boxes if recs[b].get("via") == "control"]
         first = not ep.announced
         ep.announced.update(new)
@@ -1090,9 +1153,12 @@ class Router:
         if first and len(boxes) == 1 and not notes:
             if routed:                               # a group of one: the box's own words
                 self._enqueue(Msg(recs[boxes[0]].get("text", ""), P_HIGH, ids, now, label="BLD"))
+            else:                                    # v0.5.6: the box paged it itself; nothing it sent stays owed
+                self._close_ids(ids, "box_paged_itself", boxes[0], cause=ep.cause)
             ep.sent_any = ep.sent_any or bool(routed)
             return
         if not routed and not notes and len(boxes) == 1:
+            self._close_ids(ids, "box_paged_itself", boxes[0], cause=ep.cause)    # v0.5.6
             return                                    # the box paged it itself
         since = et_hm(min(float(ep.ever[b].get("ts", ep.start)) for b in ep.ever))
         if first:
@@ -1122,6 +1188,10 @@ class Router:
             rec = ep.blind.pop(b, None)
             if rec is not None:
                 ep.recovered[b] = (now, recs[b].get("blind_for_s"))
+            ep.announced.discard(b)                   # v0.5.6: a later BLIND of this box is announced again
+            owed = ep.pending_ids.pop(b, None)        # v0.5.6: it sees again before anyone was told it was blind
+            if owed:
+                self._close_ids(owed, "recovered_before_announce", b, cause=ep.cause)
         ids = ["%s|%s" % (b, recs[b].get("id")) for b in back if recs[b].get("id")]
         notes, ep.notes = ep.notes, []
         if len(ep.ever) == 1 and not notes:
@@ -1129,7 +1199,8 @@ class Router:
             if b and recs[b].get("via") == "control" and ep.sent_any:
                 self._enqueue(Msg(recs[b].get("text", ""), P_HIGH, ids, now, label="SEE"))
             elif b and recs[b].get("via") == "control" and not ep.sent_any:
-                pass                                  # the operator never heard of it from here; the box paged both
+                # the operator never heard of it from here; the box paged both. v0.5.6: its SEE is closed, not owed
+                self._close_ids(ids, "sight_unannounced", b, cause=ep.cause)
             return
         if not back and not notes:
             return
