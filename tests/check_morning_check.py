@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_morning_check.py  v1.3
+day_trader_pro/tests/check_morning_check.py  v1.4
+v1.4  2026-12-24  dtp r619 / BROKER.1 — tools/morning_check v1.6 reads each box's broker session in the wake step. The
+      fake wake record carries a good broker record (PAPER, ok), so M2-M4 keep testing what they tested; M10 ships the
+      wake step's own script (morning_check.wake_script: DAY, CUT, the broker reader, the wake read) and also wants
+      its "broker" record. The broker checks themselves are tests/check_broker_session.py BS1-BS7. None dropped.
 v1.3  2026-11-27  dtp r587 / CAP.12 (OTV5 r164) — M16 the newest option-candles manifest's status (tools/morning_check v1.5):
       complete, a pre-r164 manifest (no status) and a partial followed by a complete run are "N run(s)" with no note;
       partial / started are a note "partial - resumes at the next close" (chunks, contract-series owed, oldest day) and
@@ -63,7 +67,9 @@ DAY = "2026-11-09"
 
 def wake_rec(**kw):
     r = {"feed": "active", "bot": "active", "head": HEAD, "refused": 0, "bad502": 0, "pins": 0, "assign_age_s": 300,
-         "timers": ["candle-logger.timer", "emergency-watchdog.timer", "midnight-halt.timer"]}
+         "timers": ["candle-logger.timer", "emergency-watchdog.timer", "midnight-halt.timer"],
+         "broker": {"mode": "PAPER", "started": "2026-11-09 14:15:02", "state": "ok", "last_ok": "2026-11-09 14:15:05",
+                    "last_bad": None, "bad": 0, "why": []}}
     r.update(kw)
     return r
 
@@ -190,11 +196,11 @@ ck("M9", cal == ["Mon..Fri *-*-* %s:00 America/New_York" % h for h in ("09:19", 
    and "for u in dtp-feed-triage dtp-regime dtp-eod-analysis; do" in isrc and bash_ok, "cal %s bash -n %s" % (cal, bash_ok))
 
 # M10 — the real wake script through bash
-cmd = M._ship("DAY = %r\n" % DAY + M.BOX_WAKE)
+cmd = M._ship(M.wake_script(DAY))
 p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=60)
 w = M._tagged(p.stdout, "WAKE_STATUS")
 ck("M10", isinstance(w, dict) and set(w) >= {"feed", "bot", "head", "refused", "bad502", "pins", "assign_age_s",
-                                              "timers"} and isinstance(w["timers"], list),
+                                              "timers", "broker"} and isinstance(w["timers"], list),
    "keys %s rc %s" % (sorted(w) if w else None, p.returncode))
 
 # M11 — the real shadow status script through bash

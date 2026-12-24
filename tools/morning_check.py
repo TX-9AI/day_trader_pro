@@ -1,6 +1,24 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/morning_check.py — v1.5
+day_trader_pro/tools/morning_check.py — v1.6
+v1.6  2026-12-24  dtp r619 / BROKER.1 (REC-20261223-6) — THE 09:19 WAKE RUN TESTS EVERY BOX'S BROKER SESSION AND READS RED
+      WHEN A LIVE BOX HAS NONE. 12-23 09:19 it said "9/9 up, HEAD bddad4c, all GREEN" fifteen minutes after QQQ and SPX
+      (LIVE) had logged "boot sweep [..] BLOCKED: no broker session" and "Broker reconcile unavailable": the wake run
+      looked at units, HEAD and the feed journal, never at the broker. BOX_WAKE now also reads the box's bot.log (read
+      only, on the box) from the CURRENT bot process's start (its last "Service mode: LIVE|PAPER" line since 00:00 ET)
+      and reports one "broker" record: the mode, the start stamp and the state the latest broker line leaves it in -
+        ok    the latest is a good read: "boot sweep [..] clean", "Broker reports N open option position(s)",
+              "TastyTrade account loaded", "TastyTrade session established";
+        fail  the latest is a failure: "boot sweep [..] BLOCKED", "Broker reconcile unavailable", "broker read
+              failed", "invalid_grant", an HTML error page from the broker;
+        none  no broker line since the start; nostart: no start line today; nolog: no bot.log.
+      The record carries only stamps, a count and reason WORDS from a fixed list (never a log line, so never an
+      account number or a credential; the invalid_grant description only when it is one of three known phrases).
+      Control: a LIVE box in "fail" or "none" is RED ("NO BROKER SESSION"; a live start always logs its boot sweep,
+      so silence is not proof); a paper box in "fail", and any box with no start line or no bot.log, is AMBER, a
+      line in the report and in the one-line message ("AMBER: ..."), kind info, rc 0 unless something else is red;
+      a paper box with no broker line yet is a note. A box that reports no broker record is RED. The one line names
+      the LIVE boxes' broker state ("broker LIVE 2/2 ok"). Nothing else in the wake, hunt or park runs changes.
 v1.5  2026-11-27  dtp r587 / CAP.12 (OTV5 r164) — A CUT OPTION-CANDLES RUN READS "PARTIAL - RESUMES", NOT "DID NOT RUN". OTV5
       capture_all v5.10 writes the run's one manifest at the start (status started), after every chunk (partial: chunks
       done / planned, the contracts still owed per series and day) and at the end (complete), so a run the conductor's
@@ -64,7 +82,7 @@ from datetime import datetime
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-__version__ = "1.1"
+__version__ = "1.6"
 
 OTV5 = os.environ.get("DTP_OTV5_TREE", os.path.expanduser("~/OTV5"))
 REPORT_DIR = os.environ.get("DTP_MORNING_CHECK_DIR", os.path.expanduser("~/reviews/morning_check"))
@@ -98,7 +116,61 @@ a = os.path.join(H, "data", "dxlink_assign.json")
 o["assign_age_s"] = round(__import__("time").time() - os.path.getmtime(a)) if os.path.exists(a) else None
 o["timers"] = sorted(l.split()[-2] for l in sh("systemctl list-timers --all --no-legend --no-pager").splitlines()
                      if l.strip() and l.split()[-2].endswith(".timer"))
+# v1.6 BROKER.1: the broker session of the CURRENT bot process, from bot.log since its last start line today. Only
+# stamps, a count and fixed reason words leave the box: never a log line (account numbers, credentials).
+o["broker"] = broker_state(os.path.join(H, "bot.log"), CUT)
 print("WAKE_STATUS " + json.dumps(o))
+'''
+
+# v1.6 BROKER.1 — runs on the box before BOX_WAKE (stdlib only). Good and bad broker lines are fixed substrings of the
+# OTV5 log lines (execution/order_guard boot sweep, main reconcile, data/tasty_client); the latest one wins.
+BOX_BROKER = r'''
+import re as _re
+_START = _re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?: Service mode: (LIVE|PAPER)\b")
+_GOOD = ("Broker reports ", "TastyTrade account loaded", "TastyTrade session established")
+_BAD = (("BLOCKED: no broker session", "boot sweep blocked: no broker session"),
+        ("Broker reconcile unavailable", "broker reconcile unavailable"),
+        ("broker read failed", "broker read failed"),
+        ("invalid_grant", "invalid_grant"),
+        ("Couldn't parse response: <HTML", "broker sent an HTML error page"))
+_GRANT = ("Client secret mismatch", "Grant deactivated", "Grant revoked")
+def _kind(ln):
+    if "boot sweep [" in ln and "] clean:" in ln:
+        return "ok", []
+    why = [w for k, w in _BAD if k in ln]
+    if "boot sweep [" in ln and "BLOCKED:" in ln and not why:
+        why = ["boot sweep blocked"]
+    if why:
+        why += [g for g in _GRANT if g in ln]
+        return "fail", why
+    if any(k in ln for k in _GOOD):
+        return "ok", []
+    return None, []
+def broker_state(path, cut):
+    b = {"mode": None, "started": None, "state": "nolog", "last_ok": None, "last_bad": None, "bad": 0, "why": []}
+    if not os.path.exists(path):
+        return b
+    b["state"] = "nostart"
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                m = _START.match(ln)
+                if m:
+                    if m.group(1) >= cut:
+                        b.update(mode=m.group(2), started=m.group(1), state="none", last_ok=None, last_bad=None,
+                                 bad=0, why=[])
+                    continue
+                if b["started"] is None:
+                    continue
+                k, why = _kind(ln)
+                if k == "ok":
+                    b["state"], b["last_ok"] = "ok", ln[:19]
+                elif k == "fail":
+                    b["state"], b["last_bad"], b["why"] = "fail", ln[:19], why
+                    b["bad"] += 1
+    except Exception as e:
+        b["state"], b["why"] = "nolog", ["unreadable %s" % type(e).__name__]
+    return b
 '''
 
 
@@ -183,12 +255,63 @@ def control_side(day, journal_fn=None, alive_fn=None):
     return reds, notes
 
 
+def _cut_utc(day):
+    """v1.6: today 00:00 ET as the boxes' UTC log stamp (control_watch._cut_utc, the same rule)."""
+    import ettime
+    from datetime import time as _t
+    d = datetime.strptime(day, "%Y-%m-%d").date()
+    return datetime.combine(d, _t(0, 0), ettime.ET).astimezone(ettime.UTC).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _et_hm(stamp):
+    """A box's UTC log stamp 'YYYY-MM-DD HH:MM:SS' -> 'HH:MM' ET ('?' when unreadable)."""
+    try:
+        import ettime
+        t = datetime.strptime(str(stamp)[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=ettime.UTC)
+        return t.astimezone(ettime.ET).strftime("%H:%M")
+    except Exception:                                                      # noqa: BLE001
+        return "?"
+
+
+def broker_verdict(sym, b):
+    """v1.6 BROKER.1: one box's broker record -> (red or None, amber or None, note or None, short state).
+    A LIVE box with a failing or silent broker session is RED; a paper box failing is AMBER."""
+    if not isinstance(b, dict):
+        return "%s: broker session not reported by the wake script" % sym, None, None, "?"
+    st, mode = b.get("state"), b.get("mode")
+    why = ", ".join(str(w) for w in (b.get("why") or [])) or "?"
+    since = _et_hm(b.get("started")) if b.get("started") else "?"
+    if st == "nolog":
+        return None, "%s: no readable bot.log - broker session unknown (%s)" % (sym, why), None, "nolog"
+    if st == "nostart":
+        return None, "%s: no bot start line since 00:00 ET - broker session unknown" % sym, None, "nostart"
+    live = mode == "LIVE"
+    if st == "fail":
+        txt = "%s [%s]: NO BROKER SESSION - %s (latest %s ET, %d failure line(s) since the bot started %s ET)" % (
+            sym, mode or "?", why, _et_hm(b.get("last_bad")), int(b.get("bad") or 0), since)
+        return (txt, None, None, "FAIL") if live else (None, txt, None, "fail")
+    if st == "none":
+        if live:
+            return ("%s [LIVE]: NO BROKER SESSION proven - no broker line since the bot started %s ET (a live start "
+                    "always logs its boot sweep)" % (sym, since)), None, None, "NONE"
+        return None, None, "%s: paper, no broker line since the bot started %s ET" % (sym, since), "none"
+    if st == "ok":
+        return None, None, None, "ok"
+    return "%s: broker state %r not understood" % (sym, st), None, None, "?"
+
+
+def wake_script(day):
+    """v1.6: the one script the wake step ships to every box (its inputs, the broker reader, the wake read)."""
+    return "DAY = %r\nCUT = %r\n" % (day, _cut_utc(day)) + BOX_BROKER + BOX_WAKE
+
+
 def step_wake(day, fleet_fn=None, map_fn=None, journal_fn=None, alive_fn=None, main_head=None, behind_fn=None):
-    recs, res = fan_out(_ship("DAY = %r\n" % day + BOX_WAKE), fleet_fn, map_fn)
+    recs, res = fan_out(_ship(wake_script(day)), fleet_fn, map_fn)
     if main_head is None:
         _rc, main_head = git("rev-parse", "HEAD")
     behind_fn = behind_fn or docs_only_behind
     reds, notes, lines = [], [], []
+    ambers, live_n, live_ok = [], 0, 0                                     # v1.6 BROKER.1
     timer_sets = {}
     for sym, st in recs:
         if st != "running":
@@ -219,8 +342,19 @@ def step_wake(day, fleet_fn=None, map_fn=None, journal_fn=None, alive_fn=None, m
             notes.append("%s: no dxlink_assign.json from today" % sym)
         timer_sets[sym] = tuple(w["timers"])
         (reds.append("%s: %s" % (sym, ", ".join(bad))) if bad else None)
-        lines.append("%-5s feed %-8s bot %-8s %s  timers %d" % (sym, w["feed"], w["bot"], w["head"][:7],
-                                                                 len(w["timers"])))
+        b_red, b_amber, b_note, b_short = broker_verdict(sym, w.get("broker"))      # v1.6 BROKER.1
+        if b_red:
+            reds.append(b_red)
+        if b_amber:
+            ambers.append(b_amber)
+        if b_note:
+            notes.append(b_note)
+        b = w.get("broker") if isinstance(w.get("broker"), dict) else {}
+        if b.get("mode") == "LIVE":
+            live_n += 1
+            live_ok += 1 if b_short == "ok" else 0
+        lines.append("%-5s feed %-8s bot %-8s %s  timers %d  broker %s %s" % (
+            sym, w["feed"], w["bot"], w["head"][:7], len(w["timers"]), b.get("mode") or "-", b_short))
     if timer_sets:
         major, n = collections.Counter(timer_sets.values()).most_common(1)[0]
         notes.append("timers: %d/%d boxes share one set of %d: %s" % (n, len(timer_sets), len(major),
@@ -233,8 +367,12 @@ def step_wake(day, fleet_fn=None, map_fn=None, journal_fn=None, alive_fn=None, m
     reds += r2
     notes += n2
     up = sum(1 for _s, st in recs if st == "running")
-    one = ("MORNING CHECK 09:19 wake: %d/%d up, HEAD %s, " % (up, len(recs), (main_head or "?")[:7])
-           + ("RED: " + "; ".join(reds) if reds else "all GREEN"))
+    # v1.6 BROKER.1: the LIVE boxes' broker state rides the line; an AMBER is said, never folded into "all GREEN".
+    verdict = "; ".join(x for x in (("RED: " + "; ".join(reds)) if reds else "",
+                                    ("AMBER: " + "; ".join(ambers)) if ambers else "") if x) or "all GREEN"
+    one = ("MORNING CHECK 09:19 wake: %d/%d up, HEAD %s, broker LIVE %d/%d ok, " % (
+        up, len(recs), (main_head or "?")[:7], live_ok, live_n) + verdict)
+    notes = ["AMBER " + a for a in ambers] + notes
     return reds, notes, lines, one
 
 
