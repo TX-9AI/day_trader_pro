@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-# day_trader_pro/tests/test_emergency_stop.py — v1.0
+# day_trader_pro/tests/test_emergency_stop.py — v1.1
 """
 Pins the EMERGENCY STOP (devtools 27 / wake_and_bake --shutdown-only).
 
 CHANGELOG
+    v1.1 — 2026-12-24 — dtp r621 / DEPLOY.1: wake_and_bake v1.13's guard is the 09:15-close no-deploy window
+           (deploy_window.check) for `full` and `bake`; the property this file pins is unchanged - the EMERGENCY
+           STOP is never refused - so the check now reads the new guard line and asserts "shutdown" (and "wake")
+           are not in its mode tuple. Behaviour is driven in tests/check_deploy_window.py DW6.
     v1.0 — 2026-08-16 — alongside wake_and_bake v1.3 (WH.7).
 
 WHY THIS FILE EXISTS AT ALL
@@ -86,8 +90,9 @@ check("position-abandonment warning is intact",
       "Open Positions will no longer be managed" in SRC)
 check("live-fleet in-RTH escalation is intact",
       "abandoned at the broker" in SRC)
-check("RTH guard still blocks FULL only, leaving shutdown exempt",
-      'if mode == "full" and _in_rth(now)' in SRC)
+_g = [l for l in SRC.splitlines() if "deploy_window" in SRC and l.strip().startswith("if mode in (") and "not dry" in l]
+check("RTH guard (v1.13: the no-deploy window) blocks FULL and BAKE only, leaving shutdown exempt",
+      len(_g) == 1 and '("full", "bake")' in _g[0] and "shutdown" not in _g[0] and "wake" not in _g[0])
 check("shutdown still does no EOD and no pycache",
       "no EOD/pyclear" in SRC)
 check("mode description still says EMERGENCY STOP",

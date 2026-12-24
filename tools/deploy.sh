@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
-# day_trader_pro/tools/deploy.sh — v1.2
+# day_trader_pro/tools/deploy.sh — v1.3
+# v1.3 (2026-12-24) — dtp r621 / DEPLOY.1 (REC-20261223-10). NO LAND FROM THE 09:15 WAKE TO THE CLOSE ON A TRADING DAY
+#   UNLESS IT REPAIRS A LIVE FAULT. 12-23 OTV5 r216 was landed and put on the fleet at 09:28-09:30 ET, across the
+#   open. After the unattended refusal and before anything is found or unpacked, a run that is not --dry asks
+#   deploy_window.py (the dtp root, beside this tools/ dir; the control venv when present): inside the window
+#   (09:15 ET to 16:00, 13:00 on a half day, trading days only) it is REFUSED with exit 3 and nothing touched, unless
+#   the invocation carries --live-fault "<reason>" (8+ characters), which is logged to logs/deploy_window.jsonl and
+#   printed. A guard that cannot run refuses too (exit 3). --dry is never refused (it touches nothing). Arguments are
+#   now parsed: --dry, --live-fault "<reason>" / --live-fault=<reason>, in any order; anything else exits 2 rather
+#   than being ignored (a misspelt --live-fault must not look like an override).
 # v1.2 (2026-09-20) — dtp r402 / LAND.6. EXPORTS `LAND_STAGE` so the repo-copy
 #   fallback can actually land — it never could, and that was observed twice
 #   (otv4 r293_r2 2026-09-07, r401 2026-09-20). ⚠️ AND THE FALLBACK IS NOW
@@ -60,6 +69,7 @@
 # Usage:
 #   bash tools/deploy.sh              # find, prompt if needed, land everything
 #   bash tools/deploy.sh --dry        # show what it WOULD land, touch nothing
+#   bash tools/deploy.sh --live-fault "<reason>"   # v1.3: inside 09:15-close, only to repair a live fault (logged)
 set -u
 
 # ── 🔴 UNATTENDED SESSIONS MAY NOT LAND (r396 / SAT.3) ────────────────────
@@ -98,9 +108,41 @@ STAGE="${LAND_STAGE:-$(mktemp -d /tmp/land.XXXXXX)}"
 # the repo-copy fallback below is unreachable by construction.
 export LAND_STAGE="$STAGE"
 DRY=0
-[ "${1:-}" = "--dry" ] && DRY=1
-
+LIVE_FAULT=""
 say() { printf '  %s\n' "$*"; }
+
+# ── v1.3 ARGUMENTS ─────────────────────────────────────────────────────────
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry) DRY=1 ;;
+    --live-fault)
+      [ $# -ge 2 ] || { say "--live-fault needs a reason: --live-fault \"<what is broken>\""; exit 2; }
+      shift; LIVE_FAULT="$1" ;;
+    --live-fault=*) LIVE_FAULT="${1#--live-fault=}" ;;
+    *) say "unknown argument: $1 (deploy.sh takes --dry and --live-fault \"<reason>\")"; exit 2 ;;
+  esac
+  shift
+done
+
+# ── v1.3 THE NO-DEPLOY WINDOW (REC-20261223-10) ────────────────────────────
+# Before anything is found or unpacked. The rule lives in deploy_window.py so this, wake_and_bake and fleet.py
+# answer it the same way; this only carries the reason through and refuses on anything but "allowed".
+if [ "$DRY" != "1" ]; then
+  DTP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  GPY="$DTP_ROOT/venv/bin/python"
+  [ -x "$GPY" ] || GPY="$(command -v python3)"
+  GARGS=(--tool deploy.sh)
+  [ -n "$LIVE_FAULT" ] && GARGS+=(--live-fault "$LIVE_FAULT")
+  "$GPY" "$DTP_ROOT/deploy_window.py" "${GARGS[@]}"
+  grc=$?
+  if [ "$grc" = "3" ]; then
+    exit 3
+  elif [ "$grc" != "0" ]; then
+    say "🔴 REFUSED: the no-deploy window check could not run (rc $grc) - nothing touched."
+    say "   Fix $DTP_ROOT/deploy_window.py, or land after the close."
+    exit 3
+  fi
+fi
 
 echo "======================================================"
 echo " DEPLOY — land a tarball from $HOME_DIR"

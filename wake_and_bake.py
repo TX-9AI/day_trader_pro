@@ -1,4 +1,12 @@
-# day_trader_pro/wake_and_bake.py — v1.12
+# day_trader_pro/wake_and_bake.py — v1.13
+# v1.13 (2026-12-24) — dtp r621 / DEPLOY.1 (REC-20261223-10) — NO RESTART OR CODE SYNC FROM THE 09:15 WAKE TO THE
+#   CLOSE UNLESS IT REPAIRS A LIVE FAULT. The guard below refused only `full`, only from 09:30, and `--force` passed it
+#   with nothing recorded. Now `full` (restarts every bot) and `bake` (syncs new code onto running boxes - a deploy)
+#   ask deploy_window.check: inside 09:15 ET to the close (13:00 on a half day; trading days) they are refused (rc 2,
+#   nothing done) unless the run carries --live-fault "<reason>" (8+ characters), logged to logs/deploy_window.jsonl.
+#   --force no longer passes the window on its own: it is kept so old command lines parse, and says so. Unchanged:
+#   --wake-only (starts boxes, the 09:15 wake itself) and --shutdown-only (the EMERGENCY STOP) are never refused;
+#   --dry-run and --mock (MOCK_AWS) mutate nothing and are not refused.
 # v1.12 (2026-12-05) — dtp r599 / WAKE.1 — the boxes are THE ROSTER, the morning wake's rule (the operator, 2026-12-04:
 #   "No floor. No discretionary. Every tagged instance wakes & trades."): instance_registry.discover() /
 #   fleet_members() with no list now answer the tagged fleet, else the LAST KNOWN tagged roster
@@ -124,6 +132,10 @@ Modes:
                     map unless --only names them.
 
 Safety:
+  * v1.13 (r621, REC-20261223-10): `full` and `--bake-only` are refused from the 09:15
+    wake to the close (16:00, 13:00 on a half day) on trading days unless the run
+    carries --live-fault "<reason>" (logged); --force alone no longer passes. The
+    bullet below is the older rule, kept as history.
   * Refuses to run during RTH (09:30-16:00 ET, Mon-Fri) unless --force, ONLY for
     the modes that restart services or stop boxes: `full` and `shutdown-only`.
     --wake-only (starts boxes only) and --bake-only (syncs files only, no
@@ -136,7 +148,8 @@ CLI:
   python wake_and_bake.py                   # interactive full run
   python wake_and_bake.py --yes             # 1-click, no prompt
   python wake_and_bake.py --wake-only       # just wake the fleet
-  python wake_and_bake.py --bake-only       # ping + sync files, NO restart (RTH-safe)
+  python wake_and_bake.py --bake-only       # ping + sync files, NO restart (refused 09:15-close since v1.13)
+  python wake_and_bake.py --live-fault "why"   # v1.13: full/bake inside 09:15-close, live-fault repair only
   python wake_and_bake.py --shutdown-only   # EMERGENCY STOP by instance id (no pycache, no EOD)
   python wake_and_bake.py --leave-running   # full run, skip final shutdown
   python wake_and_bake.py --dry-run         # show the plan, mutate nothing
@@ -474,7 +487,7 @@ _MODE_DESC = {
 
 
 def run(only=None, assume_yes=False, dry=False, leave_running=False,
-        strict=False, force=False, mode="full"):
+        strict=False, force=False, mode="full", live_fault=None, argv=None):
     expected = len(only or instance_registry.fleet_members())   # r457
     now = datetime.now(_ET)
     mode_label = "full-leave-on" if (mode == "full" and leave_running) else mode
@@ -495,11 +508,17 @@ def run(only=None, assume_yes=False, dry=False, leave_running=False,
     # emergency kill switch; stopping a misbehaving fleet during RTH is exactly
     # when you need it. `wake`/`bake` only start boxes or sync files (no restart),
     # so they're safe in RTH too.
-    if mode == "full" and _in_rth(now) and not force and not config.MOCK_AWS:
-        _log("ABORT", "inside RTH (09:30 to the close, ET). A full run restarts the "
-                      "fleet mid-session — refusing. Re-run with --force only if "
-                      "you truly mean to. (For an emergency stop, use shutdown.)")
-        return 2
+    # v1.13 DEPLOY.1 (REC-20261223-10): the window is 09:15 (the wake) to the close, and only a logged
+    # --live-fault reason passes it; `full` restarts the fleet and `bake` puts new code on running boxes.
+    if mode in ("full", "bake") and not dry and not config.MOCK_AWS:
+        import deploy_window
+        ok, msg = deploy_window.check("wake_and_bake.py [%s]" % mode, live_fault, argv or (), now=now)
+        if not ok:
+            _log("ABORT", msg + (" (--force no longer passes this window on its own.)" if force else "")
+                 + " (For an emergency stop, use --shutdown-only.)")
+            return 2
+        if msg:
+            _log("LIVE-FAULT", msg)
 
     if not assume_yes and not dry:
         if mode == "shutdown":
@@ -695,7 +714,10 @@ def main(argv):
     p.add_argument("--strict", action="store_true", help="abort if any box is missing/unreachable")
     p.add_argument("--leave-running", action="store_true",
                    help="full run ('leave on'): pycache clear + restart, skip final shutdown")
-    p.add_argument("--force", action="store_true", help="allow running during RTH")
+    p.add_argument("--force", action="store_true",
+                   help="kept so old command lines parse; since v1.13 it does NOT pass the 09:15-close window")
+    p.add_argument("--live-fault", default=None, metavar="REASON",
+                   help="v1.13: run a full/bake inside 09:15-close ET to repair a live fault (8+ chars, logged)")
     p.add_argument("--only", default=None, help="comma-separated symbols (e.g. SPX,QQQ)")
 
     modes = p.add_mutually_exclusive_group()
@@ -712,7 +734,8 @@ def main(argv):
                        # operator reads at the moment of choosing a mode.
                        # C.30: when a rule changes, sweep its readers.
                        help="fleet already awake: PING + git sync + VERIFY; "
-                            "syncs files and does NOT restart (RTH-safe)")
+                            "syncs files and does NOT restart (v1.13: refused 09:15-close "
+                            "unless --live-fault)")
     modes.add_argument("--shutdown-only", action="store_true",
                        help="EMERGENCY STOP: stop the boxes by instance id now (no pycache clear, NO EOD/P&L harvest, RTH-exempt); every box unless --only")
     args = p.parse_args(argv[1:])
@@ -731,7 +754,7 @@ def main(argv):
 
     return run(only=only, assume_yes=args.yes, dry=args.dry_run,
                leave_running=args.leave_running, strict=args.strict,
-               force=args.force, mode=mode)
+               force=args.force, mode=mode, live_fault=args.live_fault, argv=argv[1:])
 
 
 if __name__ == "__main__":

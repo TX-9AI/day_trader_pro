@@ -1,4 +1,12 @@
-# day_trader_pro/fleet.py — v0.16.2
+# day_trader_pro/fleet.py — v0.16.3
+# v0.16.3 (2026-12-24) — dtp r621 / DEPLOY.1 (REC-20261223-10) — `update`, `repoint` and `reinstall` ARE REFUSED FROM THE
+#   09:15 WAKE TO THE CLOSE UNLESS THEY REPAIR A LIVE FAULT. Each puts new code on running boxes (update / repoint
+#   restart them unless --no-restart; repoint --sha and reinstall stop the bot) and none had any window: 12-23 OTV5 r216
+#   reached the fleet at 09:28-09:30 ET. main() asks deploy_window.check before acting: inside 09:15 ET to the close
+#   (13:00 on a half day; trading days) it prints the refusal and exits 3 with nothing touched, unless the command
+#   carries --live-fault "<reason>" (8+ characters), logged to logs/deploy_window.jsonl. Not refused: `repoint
+#   --check-only` (changes nothing), --mock, and list / ping / run / pull / flash (flash installs a blank new instance;
+#   `run` is a free-form fan-out and cannot tell a restart from a read - a restart by `run` is outside this guard).
 # v0.16.2 (2026-12-12) — (r610, REC-20261203-4) — EVERY SECRET REMOVAL ON A BOX IS VERIFIED. The reinstall and flash box
 #   scripts shred ~/bootstrap.sh / ~/.flash_creds with an unchecked `rm -f` fallback; they now call `gone <path>` after
 #   each removal, which prints "SECRET FILE NOT REMOVED: <path> ..." and exits 23 when the file is still there (so a
@@ -1387,10 +1395,21 @@ def main(argv):
     p.add_argument("--no-install", action="store_true",
                    help="repoint --sha: the git-only managed repoint, no install phase")
     p.add_argument("--mock", action="store_true", help="offline preview")
+    p.add_argument("--live-fault", default=None, metavar="REASON",
+                   help="v0.16.3: update/repoint/reinstall inside 09:15-close ET, to repair a live fault (logged)")
     args = p.parse_args(argv[1:])
 
     if args.mock:
         config.set_mock(True)
+    # v0.16.3 DEPLOY.1 (REC-20261223-10): no code onto the fleet from the 09:15 wake to the close without a reason.
+    if (args.action in ("update", "repoint", "reinstall") and not config.MOCK_AWS
+            and not (args.action == "repoint" and args.check_only)):
+        import deploy_window
+        ok, msg = deploy_window.check("fleet.py " + args.action, args.live_fault, argv[1:])
+        if msg:
+            print(("🛠 " if ok else "🔴 ") + msg)
+        if not ok:
+            return 3
     only = [s.strip().upper() for s in args.only.split(",")] if args.only else None
 
     if args.action == "list":

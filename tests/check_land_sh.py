@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# day_trader_pro/tests/check_land_sh.py — v1.17
+# day_trader_pro/tests/check_land_sh.py — v1.18
+# v1.18 (2026-12-24) — dtp r621 / DEPLOY.1 (REC-20261223-10). tools/deploy.sh v1.3 refuses a land from 09:15 ET to the
+#   close on a trading day unless it carries --live-fault "<reason>". The D / D6 / D7 cases drive the REAL deploy.sh
+#   through fixture worlds to test discovery, ordering and cleanup - not the window - so each invocation now carries
+#   --live-fault "check_land_sh fixture drives deploy.sh" (outside the window it is a no-op) and the override rows go
+#   to a scratch DTP_DEPLOY_WINDOW_LOG, never the live logs/. Every assertion unchanged, none dropped; the window
+#   itself is tests/check_deploy_window.py DW1-DW9.
 # v1.17 (2026-12-13) — dtp r611 / CHK.9 (REC-20261127-8). VP1-VP4 pin land.sh v1.22's one interpreter: VP1 a CHECK that
 #   exits 3 unless it runs inside a venv lands with PATH=/usr/bin:/bin (python3 = /usr/bin/python3); VP2 no non-comment
 #   line of the lander runs bare python3, and a fixture tests/gen_file_map.py records that it ran in the venv; VP3 a
@@ -204,6 +210,10 @@ import tempfile
 _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAND = os.path.join(_root, "tools", "land.sh")
 DEPLOY = os.path.join(_root, "tools", "deploy.sh")
+# v1.18: these cases test the lander, not the no-deploy window (tests/check_deploy_window.py), so every deploy.sh run
+# carries a live-fault reason; its rows go to a scratch log.
+_LF = ' --live-fault "check_land_sh fixture drives deploy.sh"'
+_DW_LOG = os.path.join(tempfile.mkdtemp(prefix="check_land_sh_dw_"), "deploy_window.jsonl")
 
 _fails = []
 
@@ -227,6 +237,7 @@ def _clean_env(**over):
     for k in ("LAND_ARCHIVE", "LAND_STAGE"):
         e.pop(k, None)
     e.update(over)
+    e.setdefault("DTP_DEPLOY_WINDOW_LOG", _DW_LOG)          # v1.18
     # v1.15 (C2): the unattended guard is dropped for a SANDBOXED child only (its HOME is a fixture world under
     # this run's temp dir), so the harness runs under checker_sweep's VERTIGO_UNATTENDED=1. Anything else keeps it.
     if _sandboxed_home(over.get("HOME")):
@@ -844,7 +855,7 @@ def main():
         # assert on the directory it actually chose.
         mine = os.path.join(tmp, "stagedir")
         env = _clean_env(HOME=home, LAND_STAGE=mine)
-        r = _run(f'bash "{DEPLOY}"', env=env)
+        r = _run(f'bash "{DEPLOY}"{_LF}', env=env)
         out = r.stdout + r.stderr
         check("D1 deploy.sh finds the archive and discovers both halves",
               "halves: half second" in out, out.strip().splitlines()[:1])
@@ -880,7 +891,7 @@ def main():
         os.remove(arc)
         _run(f'tar czf "{arc}" -C "{st}" .')
         mine = os.path.join(tmp, "stage5")
-        r = _run(f'bash "{DEPLOY}"', env=_clean_env(HOME=home, LAND_STAGE=mine))
+        r = _run(f'bash "{DEPLOY}"{_LF}', env=_clean_env(HOME=home, LAND_STAGE=mine))
         out = r.stdout + r.stderr
         check("D6 an archive carrying NO land.sh still lands, via the checkout copy",
               r.returncode == 0 and _head(repo).startswith("r999")
@@ -908,7 +919,7 @@ def main():
         _run(f'tar czf "{arc}" -C "{st}" .')
         before1, before2 = _head(repo), _head(r2)
         mine = os.path.join(tmp, "stage5c")
-        r = _run(f'bash "{DEPLOY}"', env=_clean_env(HOME=home, LAND_STAGE=mine))
+        r = _run(f'bash "{DEPLOY}"{_LF}', env=_clean_env(HOME=home, LAND_STAGE=mine))
         out = r.stdout + r.stderr
         check("D6c a payload that SHIPS tools/land.sh without carrying it at the "
               "archive root is REFUSED",
@@ -935,7 +946,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         home, repo, r2, arc, bare1, bare2 = _two_half_world(tmp)
         env = _clean_env(HOME=home)
-        r = _run(f'bash "{DEPLOY}" --dry', env=env)
+        r = _run(f'bash "{DEPLOY}"{_LF} --dry', env=env)
         check("D4 --dry names the halves and their revisions",
               "r999" in r.stdout and "r1000" in r.stdout)
         check("D4b --dry commits nothing, deletes nothing",
@@ -944,7 +955,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         empty = os.path.join(tmp, "home"); os.makedirs(empty)
-        r = _run(f'bash "{DEPLOY}"', env=_clean_env(HOME=empty))
+        r = _run(f'bash "{DEPLOY}"{_LF}', env=_clean_env(HOME=empty))
         check("D5 no tarball at all is a named refusal, not a traceback",
               r.returncode != 0 and "nothing to land" in (r.stdout + r.stderr))
 
@@ -967,7 +978,7 @@ def main():
             f.write("the operator was mid-edit\n")
         before1, before2 = _head(repo), _head(r2)
         env = _clean_env(HOME=home, LAND_STAGE=os.path.join(tmp, "sd"))
-        r = _run(f'bash "{DEPLOY}"', env=env)
+        r = _run(f'bash "{DEPLOY}"{_LF}', env=env)
         out = r.stdout + r.stderr
 
         check("A1 a failure in the SECOND half rolls back the first",
@@ -991,7 +1002,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         home, repo, r2, arc, bare1, bare2 = _two_half_world(tmp)
         env = _clean_env(HOME=home, LAND_STAGE=os.path.join(tmp, "sd"))
-        r = _run(f'bash "{DEPLOY}"', env=env)
+        r = _run(f'bash "{DEPLOY}"{_LF}', env=env)
         check("A2 a clean two-half delivery reaches BOTH remotes",
               r.returncode == 0
               and _remote_head(bare1).startswith("r999")
@@ -1088,7 +1099,7 @@ def main():
         home, repo, r2, arc, bare1, bare2 = _two_half_world(
             tmp, second_check="import sys; sys.exit(1)\n")
         env = _clean_env(HOME=home, LAND_STAGE=os.path.join(tmp, "sd2"))
-        out = _run(f'bash "{DEPLOY}"', env=env).stdout
+        out = _run(f'bash "{DEPLOY}"{_LF}', env=env).stdout
         check("R1 a rolled-back half is described as STAGED, not merely "
               "uncommitted", "STAGED" in out,
               [l for l in out.splitlines() if "soft:" in l][:1])
