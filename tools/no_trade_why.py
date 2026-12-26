@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/no_trade_why.py  v1.0  -  "why no trade" for a fleet symbol that booked nothing on a day.
+day_trader_pro/tools/no_trade_why.py  v1.1  -  "why no trade" for a fleet symbol that booked nothing on a day.
+v1.1  2026-12-26  dtp r623 / WHY.1 (REC-20261224-2) — A SETUP THE HALF-DAY RULE BLOCKED SAYS "half day, entries blocked".
+      On 2026-12-24 (a 13:00 half day) all eight symbols' lines gave a tape reason ("the ORB broke long ... but price
+      never accepted past the ORB 50%") though no plan could enter: every box logged, each minute from 09:17,
+      "[plans] PARK=INACTIVE(entry blocked: half day (13:00 ET close) ...) · RunawayContinuation=INACTIVE(entry
+      blocked: half day ...)", and an inactive plan writes no HOLD line, so "never accepted" was not true (five had
+      accepted past the 50% in the window; SPX at 09:41). scan() now records, PER SETUP, the times its [plans] state
+      read INACTIVE(entry blocked: half day ...). A setup so blocked inside its own window (Runaway 09:35 to its entry
+      end, PARK 10:59-11:10) gets "Runaway: half day, entries blocked - ..." / "PARK: half day, entries blocked - ..."
+      in place of its usual explanation, followed by a tape note that is true without a running plan (Runaway: the
+      first ORB break in the window, from the box's own ORB BREAK line; PARK: the 09:30-10:30 move from the 1m bars).
+      KEYED ON THE LOGGED REASON, NOT ON THE DATE: OTV5 HALF.1 is to allow Runaway on a half day and keep PARK
+      blocked, so a Runaway that ran is explained as usual while PARK says blocked. dtp market_calendar.is_half_day is
+      read beside it only to say "13:00 ET half day", or to say the calendar does not list the day as one.
 v1.0  2026-12-08  dtp r604 / BRIEF.13 (REC-20261208-1) — NEW. The operator, 2026-12-08: show the 5-minute chart for
       EVERY fleet symbol every day, "even when nothing traded, so I can judge whether we should have taken a trade",
       and for each symbol that did not trade a short plain-English "why no trade" line: which gate blocked a qualifying
@@ -30,7 +43,8 @@ v1.0  2026-12-08  dtp r604 / BRIEF.13 (REC-20261208-1) — NEW. The operator, 20
         [observe] LOG-ONLY <Setup> <dir> ... NOT executed (past its entry end ...)
         Sizing rejected: <why>  /  [size] <Setup> REFUSED ...  /  [ladder] ... REFUSED (...)
         Entry blocked: <reason>  (the session guard: catastrophic cap, VIX / caution, half day ...)
-      Gate tests/check_no_trade_why.py W1-W14.
+      Gate tests/check_no_trade_why.py W1-W14; v1.1 tests/check_half_day_why.py HW1-HW8.
+        [plans] PARK=INACTIVE(entry blocked: half day ...) · RunawayContinuation=INACTIVE(...)   (v1.1, per setup)
 """
 from __future__ import annotations
 
@@ -71,6 +85,7 @@ SIZING = re.compile(r"^Sizing rejected: (.*)$")
 SIZE = re.compile(r"^\[size\] (\S+) REFUSED(.*)$")
 LADDER = re.compile(r"^\[ladder\] .*? REFUSED \((.*?)\)")
 ENTRY_BLOCKED = re.compile(r"^Entry blocked: (.*)$")
+HALF_BLOCKED = re.compile(r"(?:^\[plans\] |· )(\w+)=INACTIVE\(entry blocked: half day\b")   # v1.1 WHY.1, per setup
 CAP = re.compile(r"catastrophic (?:loss )?cap (?:hit|reached)|^\[capped\]", re.I)
 ENTRY_BLOCKED_ROUTINE = ("opening range still forming", "past 15:45 ET hard close", "outside RTH")
 
@@ -145,7 +160,7 @@ def scan(lines, day):
     """-> the facts of one box-day from its journal lines (RTH-relevant only; the premarket rehearsal is skipped)."""
     f = {"park_mode": None, "runaway_end": RUNAWAY_END_DEFAULT, "active": None, "breaks": [], "holds": [],
          "gates": [], "park_skips": [], "fires": [], "pins": [], "commits": [], "observes": [], "sizing": [],
-         "ladder": [], "blocked": [], "cap": [], "lines": 0}
+         "ladder": [], "blocked": [], "cap": [], "lines": 0, "half_blocked": {}}
     seen_gate = set()
     for t, _lvl, _lg, msg in lines:
         if t.date().isoformat() != day:
@@ -165,6 +180,10 @@ def scan(lines, day):
             f["active"] = [x.split("(")[0].strip() for x in m.group(1).split(",") if x.strip()]
             continue
         if msg.startswith("[rehearsal]") or not (dt.time(9, 30) <= t.time() < dt.time(16, 0)):
+            continue
+        if msg.startswith("[plans] ") and "entry blocked: half day" in msg:     # v1.1 WHY.1
+            for setup in HALF_BLOCKED.findall(msg):
+                f["half_blocked"].setdefault(setup, []).append(t)
             continue
         m = ORB_BREAK.match(msg)
         if m:
@@ -380,7 +399,35 @@ def _park_lines(f, bars, move_pct, refusals):
     return out
 
 
-def explain(day, sym, bars=None, journal=None, refusals=None, move_pct=None, base=None, indexes=None):
+def _calendar_half(day, half_fn=None):
+    """dtp market_calendar.is_half_day(day) -> True / False, or None when the calendar cannot be read."""
+    try:
+        if half_fn is None:
+            import sys
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            if root not in sys.path:
+                sys.path.append(root)
+            import market_calendar
+            half_fn = market_calendar.is_half_day
+        return bool(half_fn(dt.date.fromisoformat(day)))
+    except Exception:                                            # noqa: BLE001
+        return None
+
+
+def _half_line(setup, times, day, half_fn, tape):
+    """v1.1 WHY.1: the line for a setup the half-day rule blocked inside its window, then a tape note."""
+    cal = _calendar_half(day, half_fn)
+    s = (f"{setup}: half day, entries blocked — its plan logged \"entry blocked: half day\" from {_hm(times[0])}"
+         + (" (a 13:00 ET half day)" if cal else
+            f" (the dtp calendar does not list {day} as a half day)" if cal is False else "") + ".")
+    return s + (" Tape: " + tape if tape else "")
+
+
+def _half_in(f, setup, pred):
+    return [t for t in f["half_blocked"].get(setup, []) if pred(t)]
+
+
+def explain(day, sym, bars=None, journal=None, refusals=None, move_pct=None, base=None, indexes=None, half_fn=None):
     """-> {"sym", "lines": [str], "determined": bool, "source": str}. Never raises.
     `journal`: a list of read_journal tuples (tests) or None to read <base>/<day>/<SYM>.journal.gz.
     `refusals`: the day's ~/reviews/refusals rows for this symbol (None = read the file)."""
@@ -416,7 +463,14 @@ def explain(day, sym, bars=None, journal=None, refusals=None, move_pct=None, bas
         lines.append(f"The session guard blocked entries at {_hm(t)}: {_clip(why, 120)}.")
     active = f["active"]
     run_on = active is None or RUNAWAY in active
-    if run_on:
+    endt = dt.time(*map(int, f["runaway_end"].split(":")))
+    run_half = _half_in(f, RUNAWAY, lambda t: dt.time(9, 35) <= t.time() < endt)     # v1.1 WHY.1
+    if run_on and run_half:
+        brk = _first(f["breaks"], lambda r: dt.time(9, 35) <= r[0].time() < endt)
+        tape = (f"the ORB broke {brk[1]} at {brk[2]:,.2f} ({_hm(brk[0])})." if brk else
+                f"the opening range did not break between {RUNAWAY_START} and {f['runaway_end']}.")
+        lines.append(_half_line("Runaway", f["half_blocked"][RUNAWAY], day, half_fn, tape))
+    elif run_on:
         rl, _ok = _runaway_lines(f, refusals or [], f["runaway_end"])
         lines.extend(rl)
     else:
@@ -424,7 +478,12 @@ def explain(day, sym, bars=None, journal=None, refusals=None, move_pct=None, bas
     pm = f["park_mode"]
     is_index = sym.upper() in (indexes if indexes is not None else park_indexes())
     park_on = is_index and ((pm in ("on", "paper_only")) or (active is not None and "PARK" in active))
-    if park_on:
+    park_half = _half_in(f, "PARK", lambda t: dt.time(10, 59) <= t.time() <= dt.time(11, 10))   # v1.1 WHY.1
+    if park_on and park_half:
+        mv = first_hour_move(bars)
+        tape = (f"the 09:30→10:30 move was {mv:+.2f}%.".replace("-", "−") if mv is not None else "")
+        lines.append(_half_line("PARK", f["half_blocked"]["PARK"], day, half_fn, tape))
+    elif park_on:
         lines.extend(_park_lines(f, bars, move_pct if move_pct is not None else park_move_pct(), refusals or []))
     elif is_index and pm == "off":
         lines.append("PARK is off on this box (park=off).")
