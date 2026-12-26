@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/morning_check.py — v1.6
+day_trader_pro/tools/morning_check.py — v1.7
+v1.7  2026-12-26  dtp r622 / MCHK.1 (REC-20261222-5) — A BOX WHOSE SSH ANSWERS 255 IS ASKED ONCE MORE BEFORE IT IS RED.
+      The 09:50 hunt and 11:10 park runs read each running box's SHADOW_STATUS over one ssh fan-out; a box whose ssh
+      exits 255 (the ssh client's own failure: connect refused / reset / timed out, not the script's answer) was RED
+      at once, and one dropped connection made the run critical. Now step_shadow passes fan_out a retry list: every
+      running box that came back rc 255 (or not at all) is asked again ONCE, alone, after RETRY_PAUSE_S (5 s); its
+      second answer replaces the first. A box that answers the retry counts as answered; a second 255 is RED exactly
+      as before (the red line adds "after one retry"). Each retry is logged: one "retry" line printed as it happens
+      and a note in the run's report ("SYM: ssh rc 255 (...) - retried once after 5s: answered | rc 255 again").
+      Any other rc is not retried. The 09:19 wake run is unchanged (fan_out without a retry list behaves as v1.6).
 v1.6  2026-12-24  dtp r619 / BROKER.1 (REC-20261223-6) — THE 09:19 WAKE RUN TESTS EVERY BOX'S BROKER SESSION AND READS RED
       WHEN A LIVE BOX HAS NONE. 12-23 09:19 it said "9/9 up, HEAD bddad4c, all GREEN" fifteen minutes after QQQ and SPX
       (LIVE) had logged "boot sweep [..] BLOCKED: no broker session" and "Broker reconcile unavailable": the wake run
@@ -77,17 +86,19 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-__version__ = "1.6"
+__version__ = "1.7"
 
 OTV5 = os.environ.get("DTP_OTV5_TREE", os.path.expanduser("~/OTV5"))
 REPORT_DIR = os.environ.get("DTP_MORNING_CHECK_DIR", os.path.expanduser("~/reviews/morning_check"))
 INDEX = {"SPX", "QQQ", "SPY", "IWM", "NDX", "XSP"}
 STEPS = ("wake", "hunt", "park")
+RETRY_PAUSE_S = 5           # v1.7 MCHK.1: the one pause before a box whose ssh answered 255 is asked again
 
 try:
     from zoneinfo import ZoneInfo
@@ -197,8 +208,11 @@ def _ship(script, args=""):
             % (b64, args))
 
 
-def fan_out(command, fleet_fn=None, map_fn=None, timeout=90):
-    """-> (records [(sym, state)], {sym: (rc, out, err)}) for the running boxes."""
+def fan_out(command, fleet_fn=None, map_fn=None, timeout=90, retried=None, sleep_fn=None):
+    """-> (records [(sym, state)], {sym: (rc, out, err)}) for the running boxes.
+    v1.7 MCHK.1: given a list as `retried`, every running box whose ssh came back rc 255 (or not at all) is asked again
+    once, alone, after RETRY_PAUSE_S; its second answer replaces the first, and (sym, first_err, second_rc) is
+    appended to `retried`. Without the list nothing is retried (the wake step)."""
     if fleet_fn is None:
         import fleet
         fleet_fn = fleet.get_fleet
@@ -208,6 +222,17 @@ def fan_out(command, fleet_fn=None, map_fn=None, timeout=90):
     recs = fleet_fn()
     running = [(s, ip) for s, ip, st in recs if st == "running" and ip]
     res = map_fn(running, command, timeout=timeout) if running else {}
+    if retried is not None:
+        again = [(s, ip) for s, ip in running if res.get(s, (255, "", "no answer"))[0] == 255]
+        if again:
+            (sleep_fn or time.sleep)(RETRY_PAUSE_S)
+            res2 = map_fn(again, command, timeout=timeout)
+            for s, _ip in again:
+                first = res.get(s, (255, "", "no answer"))
+                res[s] = res2.get(s, (255, "", "no answer"))
+                retried.append((s, (first[2] or "").strip()[:60], res[s][0]))
+                print("  retry %s: ssh rc 255 (%s) - asked once more after %ds: rc %s" % (
+                    s, (first[2] or "").strip()[:60], RETRY_PAUSE_S, res[s][0]), flush=True)
     return [(s, st) for s, _ip, st in recs], res
 
 
@@ -511,13 +536,19 @@ def daily_bars_check(day, syms, s3=None, trading_fn=None):
     return reds, notes, lines
 
 
-def step_shadow(day, step, fleet_fn=None, map_fn=None, script=None, bars_fn=None):
+def step_shadow(day, step, fleet_fn=None, map_fn=None, script=None, bars_fn=None, sleep_fn=None):
     since = "09:30" if step == "hunt" else "11:00"
     if script is None:
         with open(os.path.join(OTV5, "tools", "shadow_rule_status.py"), "rb") as fh:
             script = fh.read()
-    recs, res = fan_out(_ship(script, "--day %s --since %s" % (day, since)), fleet_fn, map_fn)
+    retried = []                                                            # v1.7 MCHK.1
+    recs, res = fan_out(_ship(script, "--day %s --since %s" % (day, since)), fleet_fn, map_fn,
+                        retried=retried, sleep_fn=sleep_fn)
     reds, notes, lines = [], [], []
+    for sym, err1, rc2 in retried:
+        notes.append("%s: ssh rc 255 (%s) - retried once after %ds: %s" % (
+            sym, err1, RETRY_PAUSE_S, "rc 255 again" if rc2 == 255 else "answered (rc %s)" % rc2))
+    twice = {sym for sym, _e, rc2 in retried if rc2 == 255}
     tot = {"HUNT_OR_EM": collections.Counter(), "PARK_SMA50": collections.Counter()}
     split = {"equity": collections.Counter(), "index": collections.Counter()}
     answered = 0
@@ -528,7 +559,8 @@ def step_shadow(day, step, fleet_fn=None, map_fn=None, script=None, bars_fn=None
         rc, out, err = res.get(sym, (255, "", "no answer"))
         s = _tagged(out, "SHADOW_STATUS")
         if s is None:
-            reds.append("%s: no SHADOW_STATUS (rc %s %s)" % (sym, rc, (err or "").strip()[:60]))
+            reds.append("%s: no SHADOW_STATUS (rc %s %s)%s" % (sym, rc, (err or "").strip()[:60],
+                                                             " after one retry" if sym in twice else ""))
             continue
         answered += 1
         for rule, v in s.get("rules", {}).items():
