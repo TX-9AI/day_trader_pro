@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_scoreboard.py  v1.3
+day_trader_pro/tests/check_scoreboard.py  v1.4
+v1.4  2026-12-27  dtp r632 / QSTREAM.1 (nightly_review.prompt v1.13: warehouse series streamed in memory). SB9
+      reads the prompt's own version v1.13 and still the v1.12 SCORE.1 step. Same checks otherwise.
 v1.3  2026-12-21  dtp r617 / BOXF.10 (daily_brief v1.13: a data-only box is off the brief's roster). SB10 wants daily_brief
       v1.13. Same checks otherwise.
 v1.2  2026-12-09  dtp r606 / SCORE.2 (REC-20261207-4; tools/scoreboard.py v1.1, daily_brief v1.12). SB10 wants daily_brief
@@ -312,7 +314,7 @@ def main():
         ck("SB8", False, "%s: %s" % (type(e).__name__, e))
     # ── SB9 the prompt ──
     pr = " ".join(read(os.path.join(TOOLS, "nightly_review.prompt")).split())
-    ck("SB9", "nightly_review.prompt v1.12 dtp r601 / SCORE.1" in pr
+    ck("SB9", "nightly_review.prompt v1.13 (2026-12-27) dtp r632" in pr and "v1.12 dtp r601 / SCORE.1" in pr
        and "6. python /home/ubuntu/day_trader_pro/tools/scoreboard.py DAY" in pr
        and "step 6's markdown block, verbatim, directly under the title paragraph" in pr
        and "Paste that block VERBATIM" in pr, "step 6 + block first")

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_refusals.py — v1.1
+day_trader_pro/tests/check_refusals.py — v1.2
+v1.2  2026-12-27  dtp r632 / QSTREAM.1 — F6 reads the nightly review prompt's own version v1.13 (warehouse series
+      streamed in memory). Same checks otherwise.
 v1.1  2026-12-04  dtp r601 / SCORE.1 — F6 reads the nightly review prompt's own version (v1.12: step 6, the scoreboard).
       Same checks otherwise.
 v1.0  2026-11-23  dtp r581 / REFUSE.1 (review_kit v1.8 `refusals`, the nightly review prompt v1.11). The 11-23 review read
@@ -142,7 +144,7 @@ def main():
        and "NVDA LiquidityHunt long: 1 fire(s) 10:29:48-10:29:48, none traded; no fill x1" in out,
        "csv %s rows; out:\n%s" % (n5, out))
     pr = re.sub(r"\s+", " ", open(os.path.join(ROOT, "tools", "nightly_review.prompt"), encoding="utf-8").read())
-    ck("F6", "nightly_review.prompt v1.12" in pr and "5. python $K refusals DAY" in pr
+    ck("F6", "nightly_review.prompt v1.13" in pr and "5. python $K refusals DAY" in pr
        and "A FIRE THAT DID NOT TRADE IS A REFUSAL, NOT A FILL FAILURE" in pr
        and 'write "no fill" ONLY where step 5 prints "no fill"' in pr
        and "refusals DAY" in open(os.path.join(ROOT, "tools", "review_kit.py"), encoding="utf-8").read().split('"""')[1],

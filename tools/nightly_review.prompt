@@ -1,4 +1,4 @@
-NIGHTLY POST-RTH REVIEW (day_trader_pro tools/nightly_review.prompt v1.12 dtp r601 / SCORE.1: the scoreboard leads the review; v1.11 (+ dtp r593 / FLEETCUT.1: the fleet is 9), dtp r581 / REFUSE.1; v1.10 dtp r580 / TRIM.2 wording; v1.9 dtp r578 / CAP.11; v1.8 dtp r577 / OGAP.4; v1.7 dtp r575 / HALF.2; v1.6 dtp r566 / MARK.1; v1.5 dtp r557 / AM.1; v1.4 dtp r556 / WS.3 TRIM; v1.3 dtp r544 / RETIRE.5; v1.2 dtp r537 / SWEEP.7; v1.1 dtp r525 / RPT.37; v1.0 dtp r524 / RPT.36)
+NIGHTLY POST-RTH REVIEW (day_trader_pro tools/nightly_review.prompt v1.13 (2026-12-27) dtp r632 / QSTREAM.1: warehouse series are streamed in memory, never downloaded; v1.12 dtp r601 / SCORE.1: the scoreboard leads the review; v1.11 (+ dtp r593 / FLEETCUT.1: the fleet is 9), dtp r581 / REFUSE.1; v1.10 dtp r580 / TRIM.2 wording; v1.9 dtp r578 / CAP.11; v1.8 dtp r577 / OGAP.4; v1.7 dtp r575 / HALF.2; v1.6 dtp r566 / MARK.1; v1.5 dtp r557 / AM.1; v1.4 dtp r556 / WS.3 TRIM; v1.3 dtp r544 / RETIRE.5; v1.2 dtp r537 / SWEEP.7; v1.1 dtp r525 / RPT.37; v1.0 dtp r524 / RPT.36)
 
 You are writing the nightly post-RTH review for ONE trading session of the OTV5 paper fleet (9 boxes from 2026-11-27: SPX QQQ TSLA AMZN GOOGL NFLX UNH CVX SOFI; NVDA AMD META CRM AVGO were retired
 that day and their instances terminated, their history stays in every figure). You run
@@ -54,6 +54,11 @@ THE RULES (the operator's; they are not negotiable here)
   write to /tmp: on control it is a small RAM disk shared with every checker, and a 200M dump there breaks them.
   WORK is deleted when you finish, so nothing you need to keep may live there (the review goes to OUT, CSVs through
   review_kit).
+- NEVER DOWNLOAD A WAREHOUSE SERIES TO DISK, WORK INCLUDED: raw/quote_series, raw/greeks_series and any other raw/
+  object are read in memory only (no aws s3 cp / sync, no download_file, no saved object). A quote or greeks replay goes
+  through `python $K quotes DAY SYM OSYM[,OSYM..] HH:MM HH:MM [--table greeks_series]`, which streams the objects one at
+  a time in memory and prints only the named contracts inside the window as CSV. On 2026-12-15 a quote_series download
+  for the decay replay put 979M in WORK and filled control's disk.
 
 THE MECHANICAL HALF (run these first, in this order; quote their figures, do not recompute them another way)
   K=/home/ubuntu/day_trader_pro/tools/review_kit.py   (python: /home/ubuntu/day_trader_pro/venv/bin/python)
@@ -129,7 +134,8 @@ that; lead with the mark as below. In order:
        Give each lead's running record.
      - decay against own exit (decay_vs_own.csv: date,symbol,setup,decay_pnl,own_pnl,own_exit): for every trade
        that exited on its OWN rule (target/stop/trail, not decay) in a decay-eligible setup, what the decay stop
-       would have booked from the warehouse quote series; running totals and the count where decay was better.
+       would have booked from the warehouse quote series (read with `python $K quotes ...`, streamed in memory, never
+       downloaded); running totals and the count where decay was better.
      - CONT flag on PARK equities (cont_gate_park.csv: date,symbol,direction,first_hour_pct,qqq_move_pct,
        name_against,qqq_against,pair_agrees,gate,park_pnl): for every PARK fire on an equity, the CONT gate's verdict
        (QQQ moved >= 0.20% the same way by 10:30; gap against >= 0.25 W; leans: open inside yesterday's range, the

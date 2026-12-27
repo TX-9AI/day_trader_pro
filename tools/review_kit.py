@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/review_kit.py — v1.9
+day_trader_pro/tools/review_kit.py — v1.10
+v1.10 2026-12-27  dtp r632 / QSTREAM.1 — QUOTE AND GREEKS SERIES ARE STREAMED IN MEMORY, NEVER DOWNLOADED (REC-20261215-4,
+      operator-approved 2026-12-16: at 16:44 ET on 12-15 the nightly review downloaded a quote_series partition for the
+      decay replay into its WORK directory, 979M, and filled control's disk to "No space left on device"). NEW `quotes
+      DAY SYM OSYM[,OSYM..] HH:MM HH:MM [--table quote_series|greeks_series]`: lists raw/<table>/dt=DAY/sym=SYM/, keeps
+      only the objects whose key epoch-ms (the batch's end) can hold the ET window (the previous key's is its start), reads
+      each body into memory one object at a time (gunzipped in memory for .gz), keeps only the named contracts inside the
+      window, and prints compact CSV rows (osym,ts,bid,ask for quote_series; osym,ts,price,iv for greeks_series) on stdout
+      and one meta line (objects listed / read, bytes) on stderr. It opens no file for writing and never downloads to
+      disk (no download_file / download_fileobj, no WORK, no /tmp). nightly_review.prompt v1.13 sends every raw/ replay
+      (the decay replay included) through it. rc 0 rows printed (or none in the window), 2 bad arguments, 3 the read failed.
+      Gate tests/check_quote_stream.py Q1-Q7.
 v1.9  2026-12-01  dtp r591 / MODE.1 — A TRADE IS BOOKED BY THE MODE IN FORCE AT ITS ENTRY, NOT THE DAY'S LAST MODE LINE
       (REC-20261130-4; the operator, 2026-11-30: "Yes to all"). On 2026-11-30 NFLX, UNH and CVX ran PAPER all session and
       were restarted LIVE at 16:00 ET for 12-01; box_modes took the day's LAST "Service mode" line, so the three read as
@@ -115,11 +126,15 @@ SUBCOMMANDS (every one reads only; the CSV writers REPLACE the day's rows, so a 
                        beside; upserts hunt_side.csv.
   backfill FROM TO     v1.1: for every day FROM..TO with ~/reviews/trades/DAY.csv: the six ex-PARK giveback columns
                        onto the recorded giveback row (recorded cells kept; differences printed) and the hunt rows.
+  quotes DAY SYM OSYM[,OSYM..] HH:MM HH:MM [--table quote_series|greeks_series]
+                       v1.10: the named contracts' quote (or greeks) series inside the ET window, STREAMED from S3 in
+                       memory, one object at a time, as CSV on stdout; nothing is ever written to disk.
   upsert FILE DAY ROWS  replace FILE's rows whose first column is DAY with the CSV rows in ROWS (header included,
                        must match FILE's header exactly). The one door for the other nightly CSVs. A row whose first
                        cell is not a date (giveback.csv's '--help' row, 11-07) is dropped on every rewrite.
 
-NEVER: a box read, a wake, an S3 write, a network call except the S3 reads in `trades` and `refusals`, or a fee inside EV.
+NEVER: a box read, a wake, an S3 write, a network call except the S3 reads in `trades`, `refusals` and `quotes`, a
+download of a warehouse object to disk, or a fee inside EV.
 """
 import bisect
 import csv
@@ -1135,6 +1150,116 @@ def cmd_backfill(frm, to):
     return days, mism
 
 
+
+# ── quotes (v1.10, QSTREAM.1) ───────────────────────────────────────────────────────────────────────────────────────
+QS_TABLES = ("quote_series", "greeks_series")
+_QS_NUM = rb'(-?[0-9.eE+-]+|null|NaN)'
+
+
+def qs_pattern(table, osyms):
+    """The flat-record regex for the named contracts (OTV5's push records: streamer_symbol, ts_epoch, then the values)."""
+    alt = b"|".join(re.escape(s.encode()) for s in sorted(osyms))
+    head = rb'\{"streamer_symbol": ?"(' + alt + rb')", ?"ts_epoch": ?' + _QS_NUM + rb'[^{}]*?'
+    if table == "quote_series":
+        return re.compile(head + rb'"bid_price": ?' + _QS_NUM + rb', ?"ask_price": ?' + _QS_NUM)
+    return re.compile(head + rb'"price": ?' + _QS_NUM + rb', ?"volatility": ?' + _QS_NUM)
+
+
+def _qs_f(x):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if v == v else None
+
+
+def qs_select(keys, t0, t1):
+    """keys [(key, size)] -> the ones that can hold [t0, t1]: a key's leading epoch-ms is its batch's END, the previous
+    key's its start; a key with no epoch is always read."""
+    timed = []
+    for k, sz in keys:
+        try:
+            timed.append((int(k.rsplit("/", 1)[-1].split("-", 1)[0].split(".", 1)[0]) / 1000.0, k, sz))
+        except ValueError:
+            timed.append((None, k, sz))
+    timed.sort(key=lambda x: (x[0] is None, x[0] or 0))
+    sel, prev = [], float("-inf")
+    for e, k, sz in timed:
+        if e is None or (e >= t0 and prev <= t1):
+            sel.append((k, sz))
+        if e is not None:
+            prev = e
+    return sel
+
+
+def qs_stream(s3, bucket, prefix, table, day, sym, osyms, t0, t1):
+    """-> ({osym: [[ts, a, b], ...]}, meta). Each object's body is read into memory, parsed and dropped before the next;
+    nothing is written anywhere."""
+    import gzip
+    pat = qs_pattern(table, osyms)
+    pre = f"{prefix}/{table}/dt={day}/sym={sym}/"
+    keys = []
+    for pg in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=pre):
+        keys += [(o["Key"], int(o.get("Size", 0) or 0)) for o in pg.get("Contents", []) or []]
+    sel = qs_select(keys, t0, t1)
+    out = {s: {} for s in osyms}
+    nb = 0
+    for k, _sz in sel:
+        body = s3.get_object(Bucket=bucket, Key=k)["Body"].read()
+        if k.endswith(".gz"):
+            body = gzip.decompress(body)
+        nb += len(body)
+        for m in pat.finditer(body):
+            ts = _qs_f(m.group(2))
+            if ts is not None and t0 <= ts <= t1:
+                out[m.group(1).decode()][ts] = [ts, _qs_f(m.group(3)), _qs_f(m.group(4))]
+        del body
+    meta = {"prefix": pre, "objs_listed": len(keys), "objs_read": len(sel),
+            "bytes_read": sum(s for _k, s in sel), "raw_bytes": nb}
+    return {s: sorted(v.values()) for s, v in out.items()}, meta
+
+
+def cmd_quotes(rest, s3=None, bucket=None, prefix=None, out=None, err=None):
+    """v1.10: `quotes DAY SYM OSYM[,OSYM..] HH:MM HH:MM [--table T]` -> rc (0 printed, 2 bad arguments, 3 read failed)."""
+    out, err = out or sys.stdout, err or sys.stderr
+    a, table = list(rest), "quote_series"
+    if "--table" in a:
+        i = a.index("--table")
+        table = a[i + 1] if i + 1 < len(a) else ""
+        del a[i:i + 2]
+    try:
+        if len(a) != 5 or table not in QS_TABLES:
+            raise ValueError("usage")
+        day, sym, osyms, h0, h1 = _day(a[0]), a[1], [x for x in a[2].split(",") if x], a[3], a[4]
+        d = date.fromisoformat(day)
+        t0 = datetime.combine(d, time.fromisoformat(h0), ET).timestamp()
+        t1 = datetime.combine(d, time.fromisoformat(h1), ET).timestamp()
+        if not osyms or t1 < t0:
+            raise ValueError("usage")
+    except (ValueError, SystemExit):
+        print("  usage: review_kit.py quotes DAY SYM OSYM[,OSYM..] HH:MM HH:MM [--table quote_series|greeks_series]",
+              file=err)
+        return 2
+    try:
+        if s3 is None:
+            import warehouse_reader as wr
+            s3, bucket, prefix = wr._client(), wr.BUCKET, wr.PREFIX
+        rows, meta = qs_stream(s3, bucket, prefix or "raw", table, day, sym, osyms, t0, t1)
+    except Exception as exc:                                                    # noqa: BLE001
+        print(f"  quotes NOT READ: {type(exc).__name__}: {str(exc)[:200]}", file=err)
+        return 3
+    cols = "bid,ask" if table == "quote_series" else "price,iv"
+    print(f"osym,ts,{cols}", file=out)
+    n = 0
+    for s in osyms:
+        for ts, x, y in rows.get(s, []):
+            print(f"{s},{ts:.3f},{'' if x is None else x},{'' if y is None else y}", file=out)
+            n += 1
+    print(f"  quotes {table} {day} {sym}: {n} row(s) from {meta['objs_read']} of {meta['objs_listed']} object(s), "
+          f"{meta['bytes_read']} bytes streamed in memory (nothing written to disk)", file=err)
+    return 0
+
+
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
     if not a or a[0] in ("-h", "--help", "help"):
@@ -1169,6 +1294,8 @@ def main(argv=None):
     if cmd == "backfill" and len(rest) == 2:
         cmd_backfill(rest[0], rest[1])
         return 0
+    if cmd == "quotes":
+        return cmd_quotes(rest)
     if cmd == "upsert" and len(rest) == 3:
         cmd_upsert(rest[0], rest[1], rest[2])
         return 0

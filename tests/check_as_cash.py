@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_as_cash.py  v1.7
+day_trader_pro/tests/check_as_cash.py  v1.8
+v1.8  2026-12-27  dtp r632 / QSTREAM.1 — the nightly review prompt is v1.13 (warehouse series streamed in memory).
+      A9 reads v1.13. Same checks otherwise.
 v1.7  2026-12-09  dtp r608 / SEAL.1 — the daily recap prompt is v1.12 (its sealed spans are picked by code, tests/
       check_seal_span.py); the prompt read wants v1.12. Same checks otherwise.
 v1.6  2026-12-04  dtp r601 / SCORE.1 — A9 reads the nightly review prompt's own version (v1.12: the scoreboard leads the
@@ -398,7 +400,7 @@ def main():
                     "never added in", "there's no harm")
             miss = {n: [x for x in need if x not in t] for n, t in pr_.items()}
             ok = (all(not v for v in miss.values()) and "daily_recap.prompt v1.12" in pr_["daily_recap.prompt"]
-                  and "nightly_review.prompt v1.12" in pr_["nightly_review.prompt"]
+                  and "nightly_review.prompt v1.13" in pr_["nightly_review.prompt"]
                   and "breaker/" in pr_["nightly_review.prompt"] and "breaker/" in pr_["saturday_brief.prompt"])
             ck("A9", ok, "missing=%s" % miss)
         except Exception as e:                                   # noqa: BLE001
