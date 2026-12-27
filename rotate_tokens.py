@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 """
 rotate_tokens.py — fleet credential rotation, run from the control box
-(wired into devtools). v1.0 — 2026-07-18.
+(wired into devtools). v1.1 — 2026-12-26.
+
+v1.1  2026-12-26  dtp r627 (VER.2) — VERIFY (devtools item 63, and the auto-verify after item 65's push) RUNS
+      verify_creds_remote v1.2: TASTYTRADE makes the bot's real token exchange (v1.0/v1.1 sent nothing on the
+      13.x SDK and said SUCCESS through the 2026-12-23 11:10-12:53 ET fleet-wide 400 invalid_grant), and a NEW
+      BOTLOG line grades each box's latest oauth/token status in its bot.log since the bot started (PASS only on
+      200). After a rotation the auto-verify passes --botlog-wait BOTLOG_WAIT_S (the bots were just restarted)
+      and gets VERIFY_TIMEOUT_AFTER_PUSH_S of ssh budget; the standalone verify waits for nothing. Rotation,
+      audit and the push are unchanged.
+v1.0  2026-07-18.
 
 WHAT IT DOES
   Prompts ONCE for each rotatable variable. For each, you paste a new value or
@@ -55,6 +64,10 @@ import ssh_util       # ssh_run(ip, command, timeout)
 HERE = os.path.dirname(os.path.abspath(__file__))
 REMOTE_SCRIPT = os.path.join(HERE, "rotate_env_remote.sh")
 VERIFY_SCRIPT = os.path.join(HERE, "verify_creds_remote.py")
+# v1.1 VER.2: after a push the bots have just restarted - wait up to this long for each one's first oauth/token line.
+BOTLOG_WAIT_S = 90
+VERIFY_TIMEOUT_S = 90
+VERIFY_TIMEOUT_AFTER_PUSH_S = VERIFY_TIMEOUT_S + BOTLOG_WAIT_S
 
 # (prompt label, env var name, secret?) — order shown to the operator.
 FIELDS = [
@@ -155,6 +168,7 @@ def _verify_flags_for(rotated_vars):
     gh = {"GITHUB_TOKEN", "GITHUB_REPO"}
     flags = []
     if not (set(rotated_vars) & tt): flags.append("--skip-tt")
+    else: flags += ["--botlog-wait", str(BOTLOG_WAIT_S)]          # v1.1 VER.2: the bots were just restarted
     if not (set(rotated_vars) & tg): flags.append("--skip-telegram")
     if not (set(rotated_vars) & gh): flags.append("--skip-github")
     return flags
@@ -173,7 +187,8 @@ def verify_box(symbol, ip, verify_b64, flags):
         f"\"$PY\" \"$d\" {flag_str}; "
         "rc=$?; rm -f \"$d\"; exit $rc"
     )
-    rc, out, err = ssh_util.ssh_run(ip, remote_cmd, timeout=90)
+    budget = VERIFY_TIMEOUT_AFTER_PUSH_S if "--botlog-wait" in flags else VERIFY_TIMEOUT_S   # v1.1 VER.2
+    rc, out, err = ssh_util.ssh_run(ip, remote_cmd, timeout=budget)
     return rc, out.strip(), err.strip()
 
 
@@ -185,6 +200,8 @@ def run_verify(running, skipped, verify_b64, rotated_vars=None, header=True):
         scope = ("rotated creds" if rotated_vars is not None else "ALL creds")
         print(f"\n=== Functional credential verification ({scope}) — "
               f"live checks, read-only ===")
+        print("  TASTYTRADE = the bot's own token exchange with the running bot's credentials; "
+              "BOTLOG = the bot's latest oauth/token status since it started (PASS only on 200).")
     ok = fail = 0
     for symbol, ip, _ in running:
         rc, out, err = verify_box(symbol, ip, verify_b64, flags)
