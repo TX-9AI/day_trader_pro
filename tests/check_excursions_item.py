@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_excursions_item.py  v1.0
+day_trader_pro/tests/check_excursions_item.py  v1.1
+v1.1  2026-12-27  dtp r625 / LABEL.1 — NEW M5: the item's label says what OTV5 r226's report prints (MFE/MAE in position
+      dollars AND the bars to each, per bucket): "(MFE/MAE: position $ + bars, per bucket)", rendered once (item 55 on r625), and
+      docs/MENU_INVENTORY.tsv carries the same label. M1-M4 unchanged.
 v1.0  2026-09-09  dtp r327 / RPT.19 — the land gate for the EXCURSIONS item.
 
   M1  the item is registered and names a function that EXISTS
   M2  the handler calls `_r_tool excursions.py`, the shared wrapper
   M3  `menu_extract.py --check` passes (no missing function, no dup label)
   M4  both files parse as shell
+  M5  the label reads "(MFE/MAE: position $ + bars, per bucket)" (not the pre-r625 "in position dollars"), the
+      rendered menu shows it as item 55, and docs/MENU_INVENTORY.tsv carries it
 
 ⚠️ THE OBVIOUS CHECK IS THE WRONG ONE. `python3 tools/menu_extract.py` with no
 arguments EXITS 0 while merely printing a draft — a CHECK directive takes no
@@ -57,11 +62,21 @@ def main():
                                   capture_output=True).returncode)
     check("M4", rcs == [0, 0], "bash -n: {}".format(rcs))
 
+    want = "EXCURSIONS           (MFE/MAE: position $ + bars, per bucket)"
+    lab = item[0].rsplit("|", 1)[0] if len(item) == 1 else ""
+    r = subprocess.run(["bash", "-c", "source menu_registry.sh >/dev/null 2>&1; menu_render"], cwd=REPO,
+                       capture_output=True, text=True, timeout=60)
+    shown = [ln.strip() for ln in r.stdout.splitlines() if "EXCURSIONS " in ln]
+    inv = [ln.split("\t")[1] for ln in open(os.path.join(REPO, "docs", "MENU_INVENTORY.tsv"), encoding="utf-8")
+           if ln.count("\t") >= 2 and "_r_tool excursions.py" in ln]
+    check("M5", lab == want and "in position dollars" not in lab and len(shown) == 1 and re.fullmatch(r"\d+\) " + re.escape(want), shown[0]) is not None and inv == [want],
+          "label={!r} rendered={!r} inventory={!r}".format(lab, shown, inv))
+
     print("")
     if FAILS:
         print("FAILED: {}".format(", ".join(FAILS)))
         return 1
-    print("ALL PASS (4)")
+    print("ALL PASS (5)")
     return 0
 
 

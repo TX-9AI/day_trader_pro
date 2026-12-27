@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# day_trader_pro/menu_registry.sh — v1.30
+# day_trader_pro/menu_registry.sh — v1.31
+# v1.31 (2026-12-27) — dtp r625 / LABEL.1. Menu item 55 (R SUITE, EXCURSIONS) read "(MFE/MAE in position dollars, per
+#   bucket)"; since OTV5 r226 (S3.4, tests/excursions.py v5.2) the report also prints the median bars to the MFE and to
+#   the MAE per bucket and per row. It reads "(MFE/MAE: position $ + bars, per bucket)". Same function, label only.
 # v1.30 (2026-12-26) — dtp r624 / MENU.2. The MAINTENANCE item read "Bake only (sync, no restart - RTH-safe)"; since dtp
 #   r621 (DEPLOY.1, wake_and_bake v1.13) `--bake-only` is REFUSED from the 09:15 wake to the close on a trading day
 #   (13:00 on a half day) unless the run carries --live-fault, so "RTH-safe" was false at the moment of choosing. It
@@ -325,7 +328,7 @@ MENU=(
   "SECTION|R SUITE (fitting)"
   "ITEM|FIT READINESS — per setup: taken vs skipped, is it fittable yet|mi_fit_readiness"
   "ITEM|Stop / TP sweep       (R surface over excursions)|mi_r_stop_sweep"
-  "ITEM|EXCURSIONS           (MFE/MAE in position dollars, per bucket)|mi_r_excursions"
+  "ITEM|EXCURSIONS           (MFE/MAE: position $ + bars, per bucket)|mi_r_excursions"
   "ITEM|Exit replay           (trail fit on real premium paths)|mi_r_exit_replay"
   "ITEM|R LEDGER              (R, expectancy, capture + selection vs extension)|mi_r_ledger"
 
