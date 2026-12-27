@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# day_trader_pro/tools/daily_recap.sh — v1.5
+# day_trader_pro/tools/daily_recap.sh — v1.6
+# v1.6 (2026-12-27) — dtp r630 / RECAP.3 (REC-20261129-9, APPROVED-to-build 11-29; Saturday brief 12-26 R5). A SKIP DAY
+#   NO LONGER DIES BEFORE ITS LEDGER LINE. The SKIP branch read ${DAILY_RECAP_NOW:0:10} with no default under set -u;
+#   the timer never sets DAILY_RECAP_NOW (only the gate does), so on a weekday holiday the wrapper exited non-zero
+#   ("unbound variable") before writing "SKIPPED day=..." - 2026-12-25 17:00 ET failed so, and 2027-01-01 would.
+#   Now ${DAILY_RECAP_NOW:-} first, as the NOW_ARG line already did; with no test clock the day is today in ET, as intended.
+#   Nothing else moves. Gate NEW tests/check_recap_holiday.py H1-H4.
 # v1.5 (2026-11-30) — dtp r590 / AUTH.1. The session starts through
 #   tools/claude_auth.sh: the long-lived OAuth token is fetched from SSM at run time into CLAUDE_CODE_OAUTH_TOKEN for the
 #   claude child only (the claude.ai sign-in expires 12-03..12-06); a failed fetch logs "token fetch failed, using
@@ -112,7 +118,7 @@ DA=""; [ -n "$DAY_ARG" ] && DA="--day $DAY_ARG"
 PLAN="$("$PY" "$HELPER" plan $DA $NOW_ARG 2>&1)"; prc=$?
 case "$PLAN" in
   "DAY "*) DAY="${PLAN#DAY }" ;;
-  "SKIP "*) _td="${DAILY_RECAP_NOW:0:10}"; [ -n "$_td" ] || _td="$(TZ=America/New_York date +%F)"
+  "SKIP "*) _td="${DAILY_RECAP_NOW:-}"; _td="${_td:0:10}"; [ -n "$_td" ] || _td="$(TZ=America/New_York date +%F)"
            echo "  SKIPPED: ${PLAN#SKIP }"; ledger "SKIPPED day=$_td ${PLAN#SKIP }"; exit 0 ;;
   *) echo "  ⚠️ REFUSED: ${PLAN#REFUSED }"; ledger "REFUSED ${DAY_ARG:-today} ${PLAN#REFUSED }"; exit 2 ;;
 esac
