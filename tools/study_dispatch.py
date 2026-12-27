@@ -1,6 +1,42 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/study_dispatch.py  v1.11
+day_trader_pro/tools/study_dispatch.py  v1.12
+v1.12 2026-12-27  dtp r631 / SD.7 (Saturday brief 2026-12-26 R4 (a) and (b); REC-20261124-1/-2, REC-20261208-3,
+      REC-20261209-1) — EVERY DUE FORWARD READ CAN BE SEEN AND RUN, AND AN AGENT THAT ENDS ITS TURN EARLY IS RESUMED.
+      (1) THE SPAN. The forward blind read ran only an item whose queue text carried "- Sealed span: FORWARD a..b"
+      AND whose frozen folder's SEAL carried FROZEN_SHA256. Six sealed reads were past their dates unread (WS.31,
+      WS.32, WS.38, WS.40, WS.41, WS.42: their sealed days are written in words - "Sealed: every PARK trade from
+      2026-11-30", "Sealed 12-04..12-18" - with a "Status: FORWARD to <b>"), and every item frozen FORWARD since
+      2026-12-10 (WS.59-WS.73: the canonical line, but the design run's SEAL, written before the finalist existed,
+      has no FROZEN_SHA256) would have been REFUSED at its date with a false "A SEALED FILE CHANGED" push (WS.59 on
+      12-29). Now (legacy_forward_span) an item with no canonical line takes b from its Status "FORWARD to b" and a
+      from its own words - the "- Days:" line's "Sealed" clause (a range's start, or "from <date>"), else its
+      Status's "sessions from <date>" - the sealed days unchanged. A due item whose named folder has no forward seal
+      is ADOPTED (adopt_check) only on proof that the finalist was frozen blind: SEAL.txt == SEAL.control.txt,
+      FROZEN.json == FROZEN.control.json, FROZEN.ack's "FROZEN_RECEIVED <time> <sha>" names sha256(FROZEN.control.json),
+      and that ack is after the seal and before the span's first session opened (a 09:30 ET; an ack after it is
+      named OVERDUE "not provably blind", never scored and never pushed as tampering); then (adopt_seal, the
+      same writer as a SHORT's re-seal) the old SEAL pair is kept as *.superseded_<YYYYMMDD>, a read-only forward
+      pair pinning FROZEN_SHA256 and SPAN FORWARD a..b is written, a status.txt line, and for a worded item the
+      queue gains its "- Sealed span: FORWARD a..b" line and a dated Note. A failed proof is REFUSED as before
+      (critical push, nothing scored, queue untouched). A FORWARD item past its date that still cannot be read (no
+      folder, no readable start, or a control-only item) is named OVERDUE in the run's NOT MEASURED and by `plan`,
+      never silent. A due item's frozen folder is the earliest named folder whose SEAL spans the queue's span: a blind
+      read's own folder keeps a copy of the seal it was shipped, so after a SHORT extension (WS.44, WS.48, WS.50-53,
+      re-sealed 12-23 to 01-11) the latest folder by name was that stale copy and the 01-11 read would have been
+      REFUSED. `plan` prints, read-only, what a run would do with each due read (ready / would re-seal /
+      REFUSED / waiting for the warehouse). --no-update-queue never adopts.
+      (2) THE RUNNER. WS.46 was INVALID on 12-23, 12-24 and 12-25 and WS.44 on 12-23: the agent started its replay
+      in the background, ended its turn ("I'll wait for it to finish"), and claude -p exited 0 with no RESULT.json.
+      The runner now starts claude with CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 (no background job, no Monitor wait)
+      and its own --session-id; when claude exits 0 with no RESULT.json and more than 120 s are left, it stops any
+      leftover job of the agent (a process whose cwd is the work dir, never the runner) and resumes THAT session
+      (--resume, RUNNER_RESUMES = 2 at most, inside the same RUN_S budget) with RESUME_PROMPT, each logged
+      "RESUME n" in status.txt; a timeout or a failed exit is never resumed. Both briefs say: foreground only, never
+      end the turn while a job of yours runs, stop only after RESULT.json. Fixed constants, no knob.
+      Not in this rev (R4 (c), (d)): how an item's positive control is computed and striking WS.16 are queue/design
+      decisions, not dispatcher code. Gate NEW tests/check_forward_reads.py FR1-FR9; check_study_dispatch v1.10
+      unchanged and green.
 v1.11 2026-12-09  dtp r609 / SD.6 (REC-20261209-7, operator-approved 2026-12-09) — THE FORWARD BLIND READ. Nothing
       scored a completed FORWARD seal: the dispatcher ran OPEN items only, and a manual flip back to OPEN would go
       through the full HOW (a new SEAL, a new FROZEN.json), so the agent could re-design. WS.46..WS.57 are re-sealed
@@ -228,6 +264,8 @@ CTX_SKIP_DIRS = ("__pycache__", "cache", "ws1415_cache", "tape")   # v1.10: data
 RESULT_KEYS = ("n", "ev", "ci", "window_ev", "window_ci", "verdict", "outcome")
 NIGHTLY_MAX_PARALLEL = 3                  # v1.8: agents at once on a weeknight. A constant, never a knob (2026-11-15)
 BLIND_EXTEND = 10                         # v1.11: sessions added to a SHORT forward seal at a time (cap: seal_span.MAX_SESSIONS)
+RUNNER_RESUMES = 2                        # v1.12: an agent that ends its turn with no RESULT.json is resumed at most this often
+SESSION_OPEN = (9, 30)                    # v1.12: a sealed session opens at 09:30 ET (the frozen ack must come before)
 BLIND_VERDICTS = ("PASS", "FAIL", "SHORT")
 BLIND_RESULT_KEYS = ("n", "ev", "ci", "verdict", "outcome", "sessions_scored")
 SPAN_CLOSE = (16, 0)                      # a sealed session is closed at 16:00 ET (half days are no sessions)
@@ -516,6 +554,17 @@ class RealOps:
 
 
 # ── what runs on the box ────────────────────────────────────────────────────────────────────────────────────
+# v1.12 (SD.7): what a resumed agent is told (no double quote, no dollar sign: it sits inside the runner's quotes)
+RESUME_PROMPT = ("Your previous turn ended before RESULT.json was written in this directory, so nothing has been "
+                 "recorded. Any job you left running in the background was stopped. Continue the same task from the "
+                 "files you already wrote: run every command in the foreground (split a long job into steps that "
+                 "each finish inside the Bash timeout), never end your turn while a job of yours is running, and "
+                 "stop only after RESULT.json is written (INCOMPLETE if you cannot finish).")
+FOREGROUND_RULE = ("- Foreground only: run every command in the foreground and wait for it (split a long job into steps "
+                   "that each\n  finish inside the Bash timeout). Never start a background job and never end your "
+                   "turn while a job of\n  yours is still running: when your turn ends the run ends, and a run with no "
+                   "RESULT.json is INVALID.\n")
+
 RUNNER = r'''#!/bin/bash
 # study_dispatch runner (dtp tools/study_dispatch.py). Runs ON a recruited box: bash -l runner.sh RUN_S
 export HISTFILE=/dev/null VERTIGO_UNATTENDED=1
@@ -534,13 +583,32 @@ if [ -z "$TOK" ]; then echo "NO_TOKEN" >> status.txt; echo "exit=97 $(date -u +%
 CL=$(command -v claude || echo "$HOME/.local/bin/claude")
 mkdir -p work && cd work || exit 1
 chmod a-w SEAL.txt 2>/dev/null; [ -f SEAL.txt ] && echo "SEAL_PRESENT" >> ../status.txt
-env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN="$TOK" timeout "$RUN_S" "$CL" -p "$(cat ../brief.txt)" \
+# v1.12 (SD.7): no background jobs, the agent's own session id, and a turn that ends before RESULT.json is resumed
+T0=$(date +%s)
+SID=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || "$PY" -c 'import uuid;print(uuid.uuid4())')
+env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN="$TOK" CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
+  timeout "$RUN_S" "$CL" -p "$(cat ../brief.txt)" --session-id "$SID" \
   --max-turns 300 --allowedTools "Bash,Read,Write,Edit,Glob,Grep" --permission-mode acceptEdits --add-dir "$PWD" \
   </dev/null > ../claude_out.txt 2>&1
 rc=$?
+n=0
+while [ "$rc" = 0 ] && [ ! -f RESULT.json ] && [ "$n" -lt @@RESUMES@@ ]; do
+  left=$(( RUN_S - ( $(date +%s) - T0 ) ))
+  [ "$left" -gt 120 ] || break
+  k=0; for pp in /proc/[0-9]*; do                  # the agent's leftover jobs (cwd here), never this runner
+    q=${pp#/proc/}; [ "$q" != "$$" ] && [ "$(readlink "$pp/cwd" 2>/dev/null)" = "$PWD" ] && kill "$q" 2>/dev/null && k=$((k+1))
+  done
+  n=$((n+1)); echo "RESUME $n $(date -u +%FT%TZ) (no RESULT.json; ${left}s left; ${k} leftover job(s) stopped)" >> ../status.txt
+  env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN="$TOK" CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
+    timeout "$left" "$CL" -p "@@RESUME_PROMPT@@" --resume "$SID" \
+    --max-turns 300 --allowedTools "Bash,Read,Write,Edit,Glob,Grep" --permission-mode acceptEdits --add-dir "$PWD" \
+    </dev/null >> ../claude_out.txt 2>&1
+  rc=$?
+done
 unset TOK
 echo "exit=$rc $(date -u +%FT%TZ)" >> ../status.txt
-'''.replace("@@BOX_HOLD_FLAG@@", BOX_HOLD_FLAG).replace("@@BOX_VENV_BIN@@", BOX_VENV_BIN)
+'''.replace("@@BOX_HOLD_FLAG@@", BOX_HOLD_FLAG).replace("@@BOX_VENV_BIN@@", BOX_VENV_BIN).replace(
+    "@@RESUMES@@", str(RUNNER_RESUMES)).replace("@@RESUME_PROMPT@@", RESUME_PROMPT)
 
 BRIEF_HEAD = """You are a study-only research agent recruited onto one of Vertigo Capital's trading boxes for the Saturday
 study queue (run {run_id}). Nobody is watching and nobody can answer a question. Do the study, write the files,
@@ -559,7 +627,7 @@ RULES (the operator's; not negotiable):
 - Filter the OTV4TEST fleet's rows out of every warehouse measurement: sys.path.insert(0,
   "{box_repo}/tests"); from warehouse_source import mainline.
 - Stream; do not materialise large data. This box has little memory. Use nice -n 10 for long python runs.
-- Fees go BESIDE EV, never inside it. Lead with the window EV and its interval. Say n every time.
+{foreground}- Fees go BESIDE EV, never inside it. Lead with the window EV and its interval. Say n every time.
 - Blind discipline. THE SEAL IS ALREADY WRITTEN: SEAL.txt in your directory was written by the dispatcher on control
   ("SEALED_AT <UTC>", the item's hash and text) before you started. It is read-only. Never edit, move or rewrite it;
   where the HOW block below says "write SEAL.txt", that step is done for you.
@@ -611,7 +679,8 @@ def shared_note(shared):
 def build_brief(item, how, run_id, bucket, minutes, work, shared=()):
     return BRIEF_HEAD.format(run_id=run_id, work=work, bucket=bucket or "(config.WAREHOUSE_BUCKET)",
                              minutes=minutes, item_id=item["id"], how=how, item=item["text"],
-                             box_venv_bin=BOX_VENV_BIN, box_repo=BOX_REPO, shared=shared_note(shared))
+                             box_venv_bin=BOX_VENV_BIN, box_repo=BOX_REPO, shared=shared_note(shared),
+                             foreground=FOREGROUND_RULE)
 
 
 def _prior_dirs(item_text, studies=None):
@@ -775,18 +844,27 @@ def seal_fields(seal_text):
 
 def frozen_folder(item, studies=None):
     """The item's frozen study folder: a studies/<ID>_<date> its text names whose SEAL.txt carries FROZEN_SHA256
-    (the latest by name when several do), else None."""
+    (the latest by name when several do; v1.12: for a due item, the EARLIEST whose SEAL's SPAN is its span, first),
+    else None."""
     studies = studies or STUDIES
     names = set(re.findall(r"/studies/(" + re.escape(item["id"]) + r"_\d{8})\b", item.get("text") or ""))
-    good = []
+    good, match = [], []
+    want = (item["blind"]["start"], item["blind"]["end"]) if item.get("blind") else None
     for n in sorted(names):
         sp = os.path.join(studies, n, "SEAL.txt")
         try:
-            if seal_fields(open(sp, encoding="utf-8").read())["frozen_sha"]:
-                good.append(os.path.join(studies, n))
+            sf = seal_fields(open(sp, encoding="utf-8").read())
         except OSError:
             continue
-    return good[-1] if good else None
+        if sf["frozen_sha"]:
+            good.append(os.path.join(studies, n))
+            if want and sf["span"] == want:
+                match.append(os.path.join(studies, n))
+    # v1.12: a blind read's own folder (<ID>_<day>, named in the Status it wrote) holds a COPY of the seal it was
+    # shipped; after a SHORT the frozen folder is re-sealed to the longer span and the copy is not. The folder whose
+    # SEAL spans the queue's span is the frozen one (WS.44/48/50-53: copies 12-10..12-23, the seal 12-10..01-11).
+    # The earliest such folder is the design run's own (the copies come after it); none matching -> the latest, as before.
+    return match[0] if match else (good[-1] if good else None)
 
 
 def span_close(b):
@@ -795,21 +873,81 @@ def span_close(b):
     return d.replace(hour=SPAN_CLOSE[0], minute=SPAN_CLOSE[1], tzinfo=ET)
 
 
-def due_blind_items(items, today, in_warehouse=None):
+_FWD_TO = re.compile(r"^FORWARD to (\d{4}-\d\d-\d\d)\b")
+_DAYS_LINE = re.compile(r"^- Days: (.*)$", re.M)
+_SEALED_CLAUSE = re.compile(r"\bSealed\b\s*[:=]?\s*(.*)")         # the Days line's "Sealed ..." clause (capital S)
+_LEG_RANGE = re.compile(r"\b(\d{4}-\d\d-\d\d|\d\d-\d\d)\.\.(?:\d{4}-\d\d-\d\d|\d\d-\d\d)\b")
+_LEG_FROM = re.compile(r"\bfrom (\d{4}-\d\d-\d\d|\d\d-\d\d)\b")
+_STATUS_FROM = re.compile(r"\bsessions from (\d{4}-\d\d-\d\d)\b")
+_CONTROL_ONLY = re.compile(r"^- Run \(control only", re.M)
+_ACK_LINE = re.compile(r"^FROZEN_RECEIVED (\S+) ([0-9a-f]{64})\b", re.M)
+_SEALED_AT = re.compile(r"^SEALED_AT (\S+)", re.M)
+_ANY_SPAN_LINE = re.compile(r"^- Sealed span: .*$", re.M)
+
+
+def legacy_forward_span(item_text, status):
+    """v1.12: -> (a, b, how) for a FORWARD item with no "- Sealed span: FORWARD" line, from its own words, or None.
+    b = the Status's "FORWARD to b"; a = the start of the "- Days:" line's "Sealed" clause (its first range's start or
+    "from <date>", whichever comes first; a year-less MM-DD takes b's year, one year back if that falls after b), else
+    the Status's "sessions from <date>". The sealed days are not changed, only read."""
+    m = _FWD_TO.match(status or "")
+    if not m:
+        return None
+    b, a, how = m.group(1), None, ""
+    dm = _DAYS_LINE.search(item_text or "")
+    cm = _SEALED_CLAUSE.search(dm.group(1)) if dm else None
+    if cm:
+        hits = [x for x in (_LEG_RANGE.search(cm.group(1)), _LEG_FROM.search(cm.group(1))) if x]
+        if hits:
+            first = min(hits, key=lambda x: x.start())
+            a, how = first.group(1), "Days: Sealed .. " + first.group(0)
+    if a is None:
+        sm = _STATUS_FROM.search(status or "")
+        if sm:
+            a, how = sm.group(1), "Status: " + sm.group(0)
+    if a is None:
+        return None
+    if len(a) == 5:
+        a = f"{b[:4]}-{a}" if f"{b[:4]}-{a}" <= b else f"{int(b[:4]) - 1}-{a}"
+    return (a, b, how) if a <= b else None
+
+
+def due_blind_items(items, today, in_warehouse=None, overdue=None):
     """-> (due, waiting). due: FORWARD items whose last "- Sealed span: FORWARD a..b" ends on or before TODAY with b in
-    the warehouse, each a copy with blind={a, b}; waiting: [(id, why)] for spans ended but not in the warehouse yet."""
+    the warehouse, each a copy with blind={a, b}; waiting: [(id, why)] for spans ended but not in the warehouse yet.
+    v1.12: an item with no such line takes its span from its own words (legacy_forward_span; blind["legacy"] holds
+    how); one past its "FORWARD to" date that cannot be read, or a control-only item, is appended to OVERDUE
+    [(id, why)] when a list is given - named, never silent."""
     due, waiting = [], []
     for it in items:
         if not it["status"].upper().startswith("FORWARD"):
             continue
-        sp = forward_span(it["text"])
-        if not sp or sp[1] > str(today):
+        sp, legacy = forward_span(it["text"]), None
+        if not sp:
+            fw = _FWD_TO.match(it["status"])
+            if not fw or fw.group(1) > str(today):
+                continue
+            got = legacy_forward_span(it["text"], it["status"])
+            if _CONTROL_ONLY.search(it["text"] or ""):
+                if overdue is not None:
+                    overdue.append((it["id"], f"FORWARD to {fw.group(1)} has passed; a control-only item (its Run "
+                                              f"line), never dispatched to a box - run it by hand"))
+                continue
+            if not got:
+                if overdue is not None:
+                    overdue.append((it["id"], f"FORWARD to {fw.group(1)} has passed, but no sealed start can be read "
+                                              f"(no \"- Sealed span: FORWARD\" line, no \"Sealed .. from/..\" words)"))
+                continue
+            sp, legacy = got[:2], got[2]
+        if sp[1] > str(today):
             continue
         if in_warehouse is not None and not in_warehouse(sp[1]):
             waiting.append((it["id"], f"the span's last session {sp[1]} is not in the warehouse yet"))
             continue
         x = dict(it)
         x["blind"] = {"start": sp[0], "end": sp[1]}
+        if legacy:
+            x["blind"]["legacy"] = legacy
         x["depends"] = []                              # its dependencies closed before it was frozen
         due.append(x)
     return due, waiting
@@ -842,6 +980,80 @@ def blind_precheck(folder, span):
     return True, "ok", {"seal_sha": file_sha(p["SEAL.control.txt"]), "frozen_sha": fsha}
 
 
+def adopt_folder(item, studies=None):
+    """v1.12: the newest studies/<ID>_<date> the item's text names that holds SEAL.txt, SEAL.control.txt,
+    FROZEN.json, FROZEN.control.json and FROZEN.ack (the design run's frozen folder), else None."""
+    studies = studies or STUDIES
+    names = sorted(set(re.findall(r"/studies/(" + re.escape(item["id"]) + r"_\d{8})\b", item.get("text") or "")))
+    need = ("SEAL.txt", "SEAL.control.txt", "FROZEN.json", "FROZEN.control.json", "FROZEN.ack")
+    good = [os.path.join(studies, n) for n in names if all(os.path.exists(os.path.join(studies, n, k)) for k in need)]
+    return good[-1] if good else None
+
+
+def _iso(t):
+    return datetime.fromisoformat(t.replace("Z", "+00:00"))
+
+
+def adopt_check(folder, span):
+    """v1.12: -> (ok, why, info{frozen_sha, acked}). A design run's frozen folder may take a forward seal only on proof
+    the finalist was frozen blind: the seal and finalist pairs byte-equal, FROZEN.ack's FROZEN_RECEIVED naming
+    sha256(FROZEN.control.json), acked after the seal and before the span's first session opened (a 09:30 ET)."""
+    if not folder or not os.path.isdir(folder):
+        return False, "no frozen study folder", {}
+    p = {k: os.path.join(folder, k) for k in ("SEAL.txt", "SEAL.control.txt", "FROZEN.json", "FROZEN.control.json",
+                                               "FROZEN.ack")}
+    for k in p:
+        if not os.path.exists(p[k]):
+            return False, f"{k} missing in {folder}", {}
+    if open(p["SEAL.txt"], "rb").read() != open(p["SEAL.control.txt"], "rb").read():
+        return False, "SEAL.txt differs from SEAL.control.txt", {}
+    if open(p["FROZEN.json"], "rb").read() != open(p["FROZEN.control.json"], "rb").read():
+        return False, "FROZEN.json differs from FROZEN.control.json", {}
+    seal = open(p["SEAL.control.txt"], encoding="utf-8").read()
+    if seal_fields(seal)["frozen_sha"]:
+        return False, "the SEAL already carries FROZEN_SHA256 (a forward seal) - not a design seal to adopt", {}
+    fsha = file_sha(p["FROZEN.control.json"])
+    am = _ACK_LINE.search(open(p["FROZEN.ack"], encoding="utf-8").read())
+    if not am:
+        return False, "FROZEN.ack has no FROZEN_RECEIVED line", {}
+    if am.group(2) != fsha:
+        return False, f"FROZEN.ack names {am.group(2)[:12]}, FROZEN.control.json is {fsha[:12]}", {}
+    try:
+        acked = _iso(am.group(1))
+        sm = _SEALED_AT.search(seal)
+        sealed = _iso(sm.group(1)) if sm else None
+    except (ValueError, AttributeError):
+        return False, "the ack or seal time cannot be read", {}
+    a = datetime.strptime(span["start"], "%Y-%m-%d").replace(hour=SESSION_OPEN[0], minute=SESSION_OPEN[1], tzinfo=ET)
+    if acked >= a:
+        return False, (f"{ACK_LATE}: the finalist was acked {am.group(1)}, after the span's first session opened "
+                       f"({span['start']} 09:30 ET)"), {}
+    if sealed is None or sealed > acked:
+        return False, "the design SEAL is missing its SEALED_AT or is later than the ack", {}
+    return True, "ok", {"frozen_sha": fsha, "acked": am.group(1)}
+
+
+ACK_LATE = "not provably blind"     # v1.12: an ack after the span opened is OVERDUE (named), not a tamper push
+
+
+def classify_due(item, studies=None):
+    """v1.12: what a run does with one due forward read -> (kind, folder, info): "ready" (blind_precheck passes; info =
+    its info), "adopt" (adopt_check passes; info = its info), "refused" (info = why) or "overdue" (info = why)."""
+    folder = frozen_folder(item, studies)
+    if folder is None:
+        cand = adopt_folder(item, studies)
+        if cand is not None:
+            ok, why, info = adopt_check(cand, item["blind"])
+            if not ok and why.startswith(ACK_LATE):
+                return "overdue", cand, f"{why}; a human decides how it is read"
+            return ("adopt", cand, info) if ok else ("refused", cand, f"cannot adopt: {why}")
+        if item["blind"].get("legacy"):
+            return "overdue", None, ("past its date, but no study folder named in its text holds SEAL / FROZEN.json "
+                                     "/ FROZEN.ack - nothing frozen to score")
+    good, why, info = blind_precheck(folder, item["blind"])
+    return ("ready", folder, info) if good else ("refused", folder, why)
+
+
 BLIND_BRIEF = """You are a study-only research agent recruited onto one of Vertigo Capital's trading boxes for ONE FORWARD
 BLIND READ (run {run_id}). Nobody is watching and nobody can answer a question. Score, write the files, then stop.
 
@@ -866,7 +1078,7 @@ RULES (the operator's; not negotiable):
   TastyTrade data only; no yfinance, no TastyTrade calls. Missing data goes in "data_gaps".
 - Filter the OTV4TEST fleet's rows out: sys.path.insert(0, "{box_repo}/tests"); from warehouse_source import mainline.
 - Stream; this box has little memory; nice -n 10 for long runs. Fees BESIDE EV, never inside it. Say n every time.
-- You have about {minutes} minutes. If you cannot finish, write RESULT.json with "verdict": "INCOMPLETE".
+{foreground}- You have about {minutes} minutes. If you cannot finish, write RESULT.json with "verdict": "INCOMPLETE".
 
 WRITE in {work}: README.md (short: what was scored, data, caveats), AMENDMENTS.txt only if needed, and LAST
 RESULT.json:
@@ -890,7 +1102,8 @@ def build_blind_brief(item, folder, run_id, bucket, minutes, work, seal_text, sh
                               shared=("\n" + shared_note(shared).rstrip()) if shared else "",
                               start=b["start"], end=b["end"], n_sessions=len(sess), sessions=", ".join(sess),
                               box_repo=BOX_REPO, box_venv_bin=BOX_VENV_BIN, minutes=minutes, item_id=item["id"],
-                              bucket=bucket or "(config.WAREHOUSE_BUCKET)", seal=seal_text)
+                              bucket=bucket or "(config.WAREHOUSE_BUCKET)", seal=seal_text,
+                              foreground=FOREGROUND_RULE)
 
 
 def build_blind_kit(item, folder, run_id, bucket, minutes, kit_dir, studies=None):
@@ -1163,21 +1376,43 @@ class Dispatcher:
         """-> the due forward items that pass blind_precheck, each with blind={start, end, folder, seal_sha,
         frozen_sha}. A refused item is not run, its queue line is not touched, and a critical push says why."""
         today = f"{self.ops.now():%Y-%m-%d}"
-        due, waiting = due_blind_items(items, today, getattr(self.ops, "in_warehouse", None))
+        overdue = []
+        due, waiting = due_blind_items(items, today, getattr(self.ops, "in_warehouse", None), overdue=overdue)
         for iid, why in waiting:
             self.log(f"{iid}: forward blind read waits — {why}")
+        for iid, why in overdue:                       # v1.12: named, never silent
+            self.state["not_measured"].append(f"{iid}: OVERDUE — {why}")
+            self.log(f"{iid}: forward read OVERDUE — {why}")
         ok = []
         for it in due:
-            folder = frozen_folder(it, self.studies)
-            good, why, info = blind_precheck(folder, it["blind"])
+            kind, folder, info = classify_due(it, self.studies)      # v1.12
             st = self.state["items"][it["id"]] = {"title": it["title"], "mode": "forward_blind_read",
                                                   "span": f"{it['blind']['start']}..{it['blind']['end']}",
                                                   "frozen_folder": folder}
-            if not good:
+            if kind == "overdue":
+                st["status"] = f"OVERDUE ({info})"
+                self.state["not_measured"].append(f"{it['id']}: OVERDUE — {info}")
+                self.log(f"{it['id']}: forward read OVERDUE — {info}")
+                continue
+            if kind == "adopt":
+                if not self.update_queue:
+                    st["status"] = "NOT RUN (--no-update-queue: it would be re-sealed first)"
+                    self.state["not_measured"].append(f"{it['id']}: not run — would re-seal {folder} (--no-update-queue)")
+                    continue
+                self.adopt_seal(it, folder, info, today)
+                good, why, info = blind_precheck(folder, it["blind"])
+                if not good:
+                    kind, info = "refused", f"after the re-seal: {why}"
+                else:
+                    kind = "ready"
+            if kind != "ready":
+                why = info
                 st["status"] = f"REFUSED ({why})"
                 self.state["not_measured"].append(f"{it['id']}: forward blind read REFUSED — {why}")
                 self.log(f"{it['id']}: forward blind read REFUSED — {why}")
-                self.alert("critical", f"A SEALED FILE CHANGED: {it['id']}'s forward blind read was refused ({why}; "
+                head = ("A FORWARD READ CANNOT BE PROVEN BLIND" if str(why).startswith("cannot adopt")
+                        else "A SEALED FILE CHANGED")
+                self.alert("critical", f"{head}: {it['id']}'s forward blind read was refused ({why}; "
                                        f"{folder or 'no folder'}). Nothing was scored; the queue is unchanged.")
                 continue
             it["blind"].update(folder=folder, **info)
@@ -1268,18 +1503,26 @@ class Dispatcher:
         suf = f".superseded_{day.replace('-', '')}"
         blk = body + f"\n- Note {day}: {what}; old seal files kept as SEAL*.txt{suf} in {b['folder']}." + blk[len(body):]
         self._write_queue(text[:s0] + blk + text[e0:])
+        self._write_forward_seal(iid, b["folder"], b["frozen_sha"], (ext["start"], ext["end"]),
+                                 f"{n} sessions; extended from {b['start']}..{b['end']} after a SHORT blind read; "
+                                 f"old files *{suf}", what, day)
+        self.log(f"{iid}: forward blind read SHORT — extended to {ext['start']}..{ext['end']} ({n} sessions), re-sealed")
+
+    def _write_forward_seal(self, iid, folder, frozen_sha, span, note, what, day):
+        """The folder's SEAL pair re-written as a forward seal (make_forward_seal) from the queue's current item text;
+        the old pair kept as *.superseded_<YYYYMMDD>, the new one read-only, one status.txt line. v1.12: shared by a
+        SHORT's extension and an adoption."""
+        suf = f".superseded_{day.replace('-', '')}"
         item = next(x for x in parse_queue(open(self.queue_path).read()) if x["id"] == iid)
         try:
-            acked = open(os.path.join(b["folder"], "FROZEN.ack")).read().split()[1]
+            acked = open(os.path.join(folder, "FROZEN.ack")).read().split()[1]
         except (OSError, IndexError):
             acked = "?"
         now = self.ops.now()
         sealed_at = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if now.tzinfo else now.isoformat()
-        seal = make_forward_seal(item, self.run_id, sealed_at, b["frozen_sha"], acked, (ext["start"], ext["end"]),
-                                 f"{n} sessions; extended from {b['start']}..{b['end']} after a SHORT blind read; "
-                                 f"old files *{suf}")
+        seal = make_forward_seal(item, self.run_id, sealed_at, frozen_sha, acked, span, note)
         for f in ("SEAL.txt", "SEAL.control.txt"):
-            p = os.path.join(b["folder"], f)
+            p = os.path.join(folder, f)
             old, k = p + suf, 2
             while os.path.exists(old):
                 old, k = f"{p}{suf}_{k}", k + 1
@@ -1287,10 +1530,42 @@ class Dispatcher:
                 os.rename(p, old)
             open(p, "w").write(seal)
             os.chmod(p, 0o444)
-        with open(os.path.join(b["folder"], "status.txt"), "a") as fh:
+        with open(os.path.join(folder, "status.txt"), "a") as fh:
             fh.write(f"{day} {sealed_at}: {what}; new SEAL.txt sha {hashlib.sha256(seal.encode()).hexdigest()}; "
-                     f"FROZEN unchanged ({b['frozen_sha'][:16]}); run {self.run_id}\n")
-        self.log(f"{iid}: forward blind read SHORT — extended to {ext['start']}..{ext['end']} ({n} sessions), re-sealed")
+                     f"FROZEN unchanged ({frozen_sha[:16]}); run {self.run_id}\n")
+        return seal
+
+    def adopt_seal(self, it, folder, info, day):
+        """v1.12: a due forward item's design folder takes its forward seal (adopt_check passed). A worded item first
+        gains its "- Sealed span: FORWARD a..b" line (after its last Sealed span line, else its Days line) and a Note."""
+        iid, b = it["id"], it["blind"]
+        span = (b["start"], b["end"])
+        n = len(_seal_span_mod().sessions_between(*span))
+        what = (f"adopted for the forward blind read: SPAN FORWARD {span[0]}..{span[1]} ({n} sessions"
+                + (f", read from the item's own words: {b['legacy']}" if b.get("legacy") else "")
+                + f"); the finalist was acked {info['acked']}, before the span's first session; FROZEN unchanged")
+        suf = f".superseded_{day.replace('-', '')}"
+        if b.get("legacy"):
+            text = open(self.queue_path).read()
+            hm = re.search(r"^### " + re.escape(iid) + r"\b.*$", text, re.M)
+            if hm:
+                nx = re.search(r"^### |^## |^---", text[hm.end():], re.M)
+                s0, e0 = hm.start(), hm.end() + (nx.start() if nx else len(text) - hm.end())
+                blk = text[s0:e0]
+                anchor = list(_ANY_SPAN_LINE.finditer(blk)) or list(_DAYS_LINE.finditer(blk))
+                at = anchor[-1].end() if anchor else len(blk.rstrip("\n"))
+                line = (f"\n- Sealed span: FORWARD {span[0]}..{span[1]} (the sealed days as the item words them, "
+                        f"{b['legacy']}, to its Status's FORWARD date; adopted by study_dispatch v1.12 on {day}; "
+                        f"scored once)")
+                blk = blk[:at] + line + blk[at:]
+                body = blk.rstrip("\n")
+                blk = body + f"\n- Note {day}: {what}; old seal files kept as SEAL*.txt{suf} in {folder}." + blk[len(body):]
+                self._write_queue(text[:s0] + blk + text[e0:])
+            else:
+                self.log(f"{iid}: no '### {iid}' block (a sub-item?): its span line is not written; sealed anyway")
+        self._write_forward_seal(iid, folder, info["frozen_sha"], span, f"{n} sessions; adopted from the design seal "
+                                 f"(old files *{suf})", what, day)
+        self.log(f"{iid}: {what}")
 
     # the run
     def run(self):
@@ -1703,6 +1978,8 @@ def main(argv=None):
     ap.add_argument("--no-update-queue", action="store_true")
     ap.add_argument("--no-stop-idle", action="store_true")
     ap.add_argument("--nightly", action="store_true", help="a weeknight run: at most NIGHTLY_MAX_PARALLEL at once")
+    ap.add_argument("--today", default="", help="plan only: read the queue as of this ET day (YYYY-MM-DD)")
+    ap.add_argument("--studies", default="", help="plan only: the studies folder to read (default ~/reviews/studies)")
     a = ap.parse_args(argv)
     out = a.out or os.path.join(DEFAULT_OUT, now_et().strftime("%Y%m%d"))
     if a.cmd == "plan":
@@ -1713,11 +1990,21 @@ def main(argv=None):
             tag = f"[tier {priority_tier(it)}: {', '.join(got) if got else why}]"
             print(f"{it['id']}: {it['title']}{dep}  {tag}")
         print(f"{len(items)} OPEN item(s)")
-        due, _w = due_blind_items(parse_queue(open(a.queue).read()), f"{now_et():%Y-%m-%d}")
+        overdue = []
+        due, _w = due_blind_items(parse_queue(open(a.queue).read()), a.today or f"{now_et():%Y-%m-%d}",
+                                  overdue=overdue)
         for it in due:                                 # v1.11: no warehouse read here; `run` checks it
-            print(f"{it['id']}: forward blind read of {it['blind']['start']}..{it['blind']['end']} "
+            kind, folder, info = classify_due(it, a.studies or None)     # v1.12: read-only; nothing is written
+            what = {"ready": "ready",
+                    "adopt": f"would re-seal {folder} first (finalist acked {info.get('acked') if isinstance(info, dict) else ''})",
+                    "refused": f"REFUSED ({info})", "overdue": f"OVERDUE ({info})"}[kind]
+            words = f" [span from the item's words: {it['blind']['legacy']}]" if it["blind"].get("legacy") else ""
+            print(f"{it['id']}: forward blind read of {it['blind']['start']}..{it['blind']['end']} - {what}{words} "
                   f"(runs once its last session is in the warehouse)")
         print(f"{len(due)} forward blind read(s) due")
+        for iid, why in overdue:
+            print(f"OVERDUE {iid} - {why}")
+        print(f"{len(overdue)} overdue forward item(s) that no run can read")
         return 0
     if a.cmd in ("wait", "status"):
         dl = deadline_dt(a.deadline, now_et())
