@@ -1,4 +1,11 @@
-# day_trader_pro/config.py — v0.4.0
+# day_trader_pro/config.py — v0.5.0
+# v0.5.0 (2026-12-27) — dtp r634 / SETUPS.1 (REC-20261128-17, APPROVED-to-build 11-28). ONE LIST OF THE LIVE AND THE
+#   RETIRED SETUPS FOR THE REPORTS. Only PARK and RunawayContinuation trade (the operator, 2026-11-23: "The hunt & OGAP
+#   are trash. Retire them both after this session today"; ORBStrategy retired for good 2026-10-12: "We are not
+#   bringing it back"), but tools/daily_brief.py kept its own tuples naming Hunt and OGAP as live (cash strategies, entry
+#   windows, the day-totals rows, the sizing note). NEW LIVE_SETUPS, RETIRED_SETUPS (setup -> the first ET day it no
+#   longer trades) and setups_on(day): the live ones plus any retired one still trading on that day, so an older day
+#   reads as it did. Reporting only: no box reads this file, nothing about trading changes.
 # v0.4.0 (2026-12-21) — dtp r617 / BOXF.10 (control's half of OTV5 r210). DATA_ONLY_BOXES: a box that is TAGGED, WOKEN
 #   and RECORDED but never trades. The operator, 2026-12-21: "Consider culling SOFI. We added it to test order fills on
 #   a cheap stock. Not to actually day trade it." / "I agree". SOFI's own box flags (OTV5 deploy/box_flags/SOFI park =
@@ -143,6 +150,23 @@ RETIRED_BOXES = {
 DATA_ONLY_BOXES = {
     "SOFI": "2026-12-21",
 }
+
+
+# 2026-12-27 — r634 (SETUPS.1): the setups the reports name. RETIRED_SETUPS: setup -> the first ET day it no longer
+# trades (ORBStrategy: the operator's 10-12 ruling; LiquidityHunt / OGAP: retired after the 11-23 session).
+LIVE_SETUPS = ("PARK", "RunawayContinuation")
+RETIRED_SETUPS = {
+    "ORBStrategy": "2026-10-12",
+    "LiquidityHunt": "2026-11-24",
+    "OGAP": "2026-11-24",
+}
+
+
+def setups_on(day=None):
+    """r634 — the setups that could trade on ET day `day` ("YYYY-MM-DD"; None = today on): LIVE_SETUPS, then each
+    retired setup whose retirement day is after `day`, in RETIRED_SETUPS order."""
+    old = tuple(s for s, d in RETIRED_SETUPS.items() if day is not None and str(day) < d)
+    return LIVE_SETUPS + old
 
 
 def data_only_on(sym, day=None):

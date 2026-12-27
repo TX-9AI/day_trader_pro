@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/daily_brief.py  v1.13  -  the post-trading-day brief (PDF) for any session.
+day_trader_pro/tools/daily_brief.py  v1.14  -  the post-trading-day brief (PDF) for any session.
+v1.14 2026-12-27  dtp r634 / SETUPS.1 — THE BRIEF NAMES ONLY THE SETUPS THAT COULD TRADE THAT DAY (REC-20261128-17).
+      Hunt and OGAP were retired after the 11-23 session, but the brief's own tuples still named them as live: the cash
+      re-scale's strategies, the shaded entry windows ("Runaway / Hunt", "OGAP"), the day-totals rows and "Sizing
+      assumption: ... strategies PARK, Runaway, Hunt and OGAP". They now come from the one list, config.setups_on(day)
+      (LIVE_SETUPS + a retired setup still trading that day): cash_strategies(day), entry_windows(day), the day-totals
+      rows in that order (any other strategy that traded still gets its own row) and the sizing sentence (OGAP's own
+      sizing rule only on a day OGAP could trade; setup_rows(day), sizing_note(day)). An older day reads as it did. The
+      unused WINDOW_SETUPS is removed.
+      Gate NEW tests/check_retired_setups.py RS1-RS6.
 v1.13 2026-12-21  dtp r617 / BOXF.10 — A DATA-ONLY BOX IS OFF THE BRIEF'S ROSTER. The operator, 2026-12-21: "Consider
       culling SOFI. We added it to test order fills on a cheap stock. Not to actually day trade it." / "I agree" (SOFI
       comes off the trading roster and the daily brief; the box still wakes for data). fleet_roster() drops every
@@ -201,10 +210,61 @@ def cash_budget(sym, day):
         if lo <= day <= hi:
             return usd
     return CASH_BUDGET[sym]
-CASH_STRATEGIES = ("PARK", "RunawayContinuation", "LiquidityHunt", "OGAP")
-WINDOW_SETUPS = ("PARK", "RunawayContinuation", "LiquidityHunt")   # OGAP is its own line
 SHORT = {"RunawayContinuation": "Runaway", "LiquidityHunt": "Hunt", "PARK": "PARK", "OGAP": "OGAP"}
-ENTRY_WINDOWS = [("09:35", "10:30", "Runaway / Hunt"), ("09:46", "10:32", "OGAP"), ("11:01", "11:03", "PARK")]
+# v1.14 (SETUPS.1): which setups a day names comes from config.setups_on(day) (the live ones + a retired one still
+# trading that day); these are only their windows (Runaway's and the Hunt's are the same 09:35-10:30) and the order.
+SETUP_WINDOWS = {"RunawayContinuation": ("09:35", "10:30"), "LiquidityHunt": ("09:35", "10:30"),
+                 "OGAP": ("09:46", "10:32"), "PARK": ("11:01", "11:03")}
+SETUP_ORDER = ("PARK", "RunawayContinuation", "LiquidityHunt", "OGAP")
+
+
+def _cfg():
+    for p in (os.path.dirname(os.path.dirname(os.path.abspath(__file__))),):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import config as _c
+    return _c
+
+
+def setups_on(day):
+    """v1.14 -> the brief's setups for ET day `day`, in SETUP_ORDER (config.setups_on; names the brief knows)."""
+    on = set(_cfg().setups_on(day))
+    return tuple(s for s in SETUP_ORDER if s in on)
+
+
+def cash_strategies(day):
+    """v1.14: the strategies the cash re-scale counts on `day`."""
+    return setups_on(day)
+
+
+def setup_rows(day):
+    """v1.14 -> the day-totals row labels for `day`, in order (a strategy outside them that traded gets its own row)."""
+    return [SHORT[x] for x in setups_on(day)]
+
+
+def sizing_note(day):
+    """v1.14: section 5's sizing sentence, naming only the setups that could trade on `day`."""
+    cs = [SHORT[x] for x in cash_strategies(day)]
+    csn = ", ".join(cs[:-1]) + " and " + cs[-1] if len(cs) > 1 else "".join(cs)
+    return (f"Sizing assumption: only QQQ and SPX trade cash, strategies {csn}. Each "
+            f"{day} QQQ/SPX trade is re-sized to contracts = floor(budget ÷ (entry mark × 100)) at "
+            f"the operator's per-entry budgets, QQQ {money(cash_budget('QQQ', day), sign=False, dec=0)} and SPX "
+            f"{money(cash_budget('SPX', day), sign=False, dec=0)}. That is the bot's budget rule "
+            f"(risk_manager._size_budget, SIZE_ON_RISK off, grade multiplier 1.0)"
+            + (" and OGAP's own rule (floor(RISK_PER_TRADE_USD ÷ (mark × 100)), r131/r136)" if "OGAP" in cs else "")
+            + f"; {csn} size on "
+            f"OT_RISK_USD alone (Saturday brief 11-21, R5: the ramp top sizes nothing live). "
+            f"A trade whose one contract costs more than its budget is refused. P&L scales per contract at "
+            f"the same entry and exit marks; fees are re-run through the fee model at the new count.")
+
+
+def entry_windows(day):
+    """v1.14 -> [(start, end, label)] for `day`: one window per time span, labelled by the setups that could trade then
+    ("Runaway / Hunt" only on a day the Hunt could trade)."""
+    out = {}
+    for s in setups_on(day):
+        out.setdefault(SETUP_WINDOWS[s], []).append(SHORT[s])
+    return sorted([(a, b, " / ".join(labs)) for (a, b), labs in out.items()])
 
 # palette (dataviz reference instance): neutral ink + status good/critical for win/loss
 INK, INK2, MUTED, GRID = "#0b0b0b", "#52514e", "#8a8984", "#e4e3df"
@@ -427,7 +487,7 @@ CHART_H = 4.0   # inches: price panel over a volume panel (the operator, 2026-11
 
 # ── chart ─────────────────────────────────────────────────────────────────────────────────────────
 def chart(sym, bars, trades, day, minutes=5, vol_src=None, marks=None, windows=None):
-    """v1.11: `marks` [(et_time, label)] and `windows` (ENTRY_WINDOWS labels to shade) serve an untraded symbol's chart;
+    """v1.11: `marks` [(et_time, label)] and `windows` (entry_windows(day) labels to shade) serve an untraded symbol's chart;
     a traded symbol passes neither and draws exactly as v1.10."""
     fig, (ax, axv) = plt.subplots(2, 1, figsize=(7.4, CHART_H), dpi=200, sharex=True,
                                   gridspec_kw={"height_ratios": [3.2, 1], "hspace": 0.04})
@@ -454,7 +514,7 @@ def chart(sym, bars, trades, day, minutes=5, vol_src=None, marks=None, windows=N
     axv.tick_params(axis="y", labelsize=6.3)
     d0 = dt.datetime.fromisoformat(day).replace(tzinfo=ET)
     used = set()
-    for a, b, lab in ENTRY_WINDOWS:
+    for a, b, lab in entry_windows(day):
         if not any(SHORT.get(r.get("strategy"), "") in lab for r in trades) and lab not in (windows or ()):
             continue
         ta = d0.replace(hour=int(a[:2]), minute=int(a[3:]))
@@ -711,7 +771,7 @@ def compute(day):
     # cash re-scale
     cash_rows = []
     for r in trades:
-        if r["symbol"] not in CASH_BUDGET or r.get("strategy") not in CASH_STRATEGIES:
+        if r["symbol"] not in CASH_BUDGET or r.get("strategy") not in cash_strategies(day):
             continue
         budget = cash_budget(r["symbol"], day)
         prem = float(r["entry_premium"])
@@ -1047,20 +1107,22 @@ def build(day, notes, out_dir, recs=None, leads=None):
             st.append(P(h))
     # day totals table
     data = [["Strategy", "Trades", "Wins", "P&L at the mark", "Fees (beside)", "Net after fees"]]
-    for k in ("PARK", "Runaway", "Hunt", "OGAP"):
+    _rows = [SHORT[x] for x in setups_on(day)]                  # v1.14: the day's setups only, in order
+    for k in _rows:
         if k in by_strat:
             n, p, f, w = by_strat[k]
             data.append([k + (" (own line, not in the benchmark)" if k == "OGAP" else ""), str(n), str(w),
                          money(p), money(f, sign=False), money(p - f)])
     for k, (n, p, f, w) in by_strat.items():
-        if k not in ("PARK", "Runaway", "Hunt", "OGAP"):
+        if k not in _rows:
             data.append([k, str(n), str(w), money(p), money(f, sign=False), money(p - f)])
     data.append(["Day total", str(len(trades)), str(nwin), money(tot_p), money(tot_f, sign=False),
                  money(tot_p - tot_f)])
     st.append(table(data, [x * inch for x in (2.6, 0.6, 0.55, 1.2, 1.1, 1.2)], bold_last=True))
     if any(k == "OGAP" for k in by_strat):
         n, p, f, w = by_strat["OGAP"]
-        st.append(P(f"Benchmark setups only (PARK, Runaway, Hunt): {money(tot_p - p)} on {len(trades) - n} trades, "
+        st.append(P(f"Benchmark setups only ({', '.join(x for x in _rows if x != 'OGAP')}): {money(tot_p - p)} on "
+                    f"{len(trades) - n} trades, "
                     f"fees {money(tot_f - f, sign=False)} beside.", "small"))
     for _ln in extras_lines(c):                          # v1.4 (CAP.11): beside the as-cash totals, never inside
         st.append(P(_ln, "small"))
@@ -1140,7 +1202,7 @@ def build(day, notes, out_dir, recs=None, leads=None):
         nt = no_trade.get(s) or {"lines": ["Why no trade: NOT DETERMINED — no result."], "marks": [], "setups": []}
         block = [P(f"{s}  ·  no trade", "h2")]
         if bars.get(s):
-            wins = [lab for _a, _b, lab in ENTRY_WINDOWS if any(x in lab for x in nt.get("setups") or [])]
+            wins = [lab for _a, _b, lab in entry_windows(day) if any(x in lab for x in nt.get("setups") or [])]
             block.append(Image(chart(s, bars[s], [], day, vol_src=proxied.get(s), marks=nt.get("marks"),
                                      windows=wins), width=7.4 * inch, height=CHART_H * inch))
             sp = spikes(bars[s])
@@ -1231,15 +1293,7 @@ def build(day, notes, out_dir, recs=None, leads=None):
     # ── Section 5 ──
     st.append(PageBreak())
     st.append(P("5. If this had been cash", "h1"))
-    st.append(P(f"Sizing assumption: only QQQ and SPX trade cash, strategies PARK, Runaway, Hunt and OGAP. Each "
-                f"{day} QQQ/SPX trade is re-sized to contracts = floor(budget ÷ (entry mark × 100)) at "
-                f"the operator's per-entry budgets, QQQ {money(cash_budget('QQQ', day), sign=False, dec=0)} and SPX "
-                f"{money(cash_budget('SPX', day), sign=False, dec=0)}. That is the bot's budget rule "
-                f"(risk_manager._size_budget, SIZE_ON_RISK off, grade multiplier 1.0) and OGAP's own rule "
-                f"(floor(RISK_PER_TRADE_USD ÷ (mark × 100)), r131/r136); Runaway, Hunt, PARK and OGAP size on "
-                f"OT_RISK_USD alone (Saturday brief 11-21, R5: the ramp top sizes nothing live). "
-                f"A trade whose one contract costs more than its budget is refused. P&L scales per contract at "
-                f"the same entry and exit marks; fees are re-run through the fee model at the new count.", "small"))
+    st.append(P(sizing_note(day), "small"))                      # v1.14: the day's setups only
     data = [["Sym", "Strategy", "Contract", "Entry mark", "Budget", "Paper qty", "Cash qty", "P&L / contract",
              "Cash P&L (mark)", "Fees", "Net"]]
     for (r, budget, prem, n_paper, n_cash, per, p_cash, f_cash) in cash_rows:
