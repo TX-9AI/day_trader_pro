@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/alert_triage.py — v1.4
+day_trader_pro/alert_triage.py — v1.5
+v1.5  2026-12-27  dtp r629 / ROUTE.4 — THE ORDER GUARD'S THREE OTHER RED PAGES CLASSIFY CRITICAL (REC-20261129-8 control
+      half, APPROVED-to-build 2026-11-29, cash protection). CRIT_RE also names, copied from OTV5 e8296fd
+      execution/order_guard.py (each page starts "\U0001F534 ORDER GUARD"):
+        "ORDER GUARD .. FILLED after an error"                  _resolve_one: a suspect order the broker FILLED,
+                                                                 not in the DB (no new entry on the instrument)
+        "ORDER GUARD .. leftover working order(s) .. FILLED before the cancel"   the boot sweep: a leftover order that
+                                                                 filled first, a position the DB did not record
+        "ORDER GUARD .. restart could not clear its working orders"   the boot sweep BLOCKED: no entries until clean
+      so they are CRITICAL: feed "now", claude_must_look, P0 in the router (alert_router v0.5.7 carries the same three).
+      The guard's amber "restart found N leftover working order(s) and cancelled them" (it says "part-filled", never
+      "FILLED before the cancel") and its green "working-order sweep now clean" stay OTHER. Nothing else moves. Gate NEW
+      tests/check_guard_pages.py G1-G5.
 v1.4  2026-12-04  dtp r598 / BLIND.2 — A BLIND LIVE BOX IS CRITICAL AFTER 120 s, A FEED RESTART IS PROVEN BY FRESH BARS,
       AND A DEAD dxLink NODE IS LEFT AT ONCE (INCIDENT BLIND_20261203; REC-20261203-9 control half, -10, -11). At 09:37 ET
       12-03 node 129.153.134.53 died under NFLX (LIVE) and SPX; their one BOT IS BLIND page (blind 45s, no position)
@@ -109,7 +121,7 @@ from datetime import datetime
 
 import config
 
-__version__ = "1.4"
+__version__ = "1.5"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 KILL_FILE = "TRIAGE_OFF"                # in STATE_DIR: present -> classify and write the inbox, act on nothing
@@ -142,7 +154,13 @@ CRIT_RE = re.compile(r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|RECONCILE MI
                      r"UNRECORDED POSITION at the broker|"
                      # v1.2 (ROUTE.3): OTV5 r171 58b0142 alert_route v5.2's own three, word for word (the lost-gone
                      # close "Check the broker", exit_engine's 90 s net, the box's control-down notice)
-                     r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking", re.IGNORECASE)
+                     r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking|"
+                     # v1.5 (ROUTE.4): the order guard's other three red pages, word for word (OTV5 e8296fd
+                     # execution/order_guard.py: _resolve_one's fill after an error, sweep_working's filled leftover
+                     # and _boot_result's blocked restart)
+                     r"ORDER GUARD\b[^\n]*\bFILLED after an error|"
+                     r"ORDER GUARD\b[^\n]*\bleftover working order\(s\)[^\n]*\bFILLED before the cancel|"
+                     r"ORDER GUARD\b[^\n]*\brestart could not clear its working orders", re.IGNORECASE)
 # v1.2: the box's control-down notice and its recovery line (OTV5 r171 alert_route control_watch_tick)
 CTL_DOWN_RE = re.compile(r"control not acking", re.IGNORECASE)
 CTL_UP_RE = re.compile(r"control acking again", re.IGNORECASE)

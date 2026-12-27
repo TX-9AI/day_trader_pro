@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-# day_trader_pro/alert_router.py — v0.5.6
+# day_trader_pro/alert_router.py — v0.5.7
+# v0.5.7 (2026-12-27) — dtp r629 / ROUTE.4 (REC-20261129-8 control half, APPROVED-to-build 11-29: cash protection) —
+#   THE ORDER GUARD'S THREE OTHER RED PAGES ARE CRITICAL HERE TOO. OTV5 execution/order_guard.py (e8296fd) pages
+#   "ORDER GUARD — <what>: order <id> FILLED after an error and is NOT in the DB" (_resolve_one: a suspect order the
+#   broker filled), "ORDER GUARD [<sym>] — leftover working order(s) <ids> FILLED before the cancel" (the boot sweep: a
+#   position the DB did not record) and "ORDER GUARD [<sym>] — restart could not clear its working orders (<why>). NO
+#   ENTRIES" (the boot sweep BLOCKED). Each means money or an order at the broker the box cannot account for, and each
+#   reached control as an ordinary MSG: grouped GROUP_HOLD_S at P1. CRIT_RE now carries all three, word for word as
+#   alert_triage v1.5's (P0, never grouped, with or without a triage). The guard's amber "restart found N leftover
+#   working order(s) and cancelled them" (its "part-filled" is not "FILLED before the cancel") and its green "sweep now
+#   clean" stay ordinary. Nothing else moves. Gate NEW tests/check_guard_pages.py G1-G5; check_alert_router v1.8 (A31's
+#   version pin follows v0.5.7).
 # v0.5.6 (2026-12-24) — dtp r620 / BLIND.3 — A BLIND EPISODE LETS GO OF EVERY ALERT IT TOOK, AND A RESTARTED BOX IS NO
 #   LONGER BLIND (REC-20261223-9). 12-23 dtp-router-watch failed 94 times from 12:58 to 16:04 ET on 11 BOT IS BLIND
 #   alerts the router had taken (spool "in") and never closed (no "done"), though every box ticked again after its
@@ -191,7 +202,7 @@ import alert_triage
 import config
 import ettime
 
-__version__ = "0.5.6"
+__version__ = "0.5.7"
 
 STATE_DIR = os.path.join(config.DATA_DIR, "alert_router")
 
@@ -226,7 +237,12 @@ CRIT_RE = re.compile(r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|DISK|RECONCI
                      r"BOOKING FAILED AFTER A LIVE FILL|ORDER GUARD\b[^\n]*\bstill unresolved after|"
                      r"UNRECORDED POSITION at the broker|"
                      # v0.5.0 (ROUTE.3): OTV5 r171 alert_route v5.2's own three, as alert_triage v1.2
-                     r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking", re.IGNORECASE)
+                     r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking|"
+                     # v0.5.7 (ROUTE.4): the order guard's other three red pages (OTV5 execution/order_guard.py), as
+                     # alert_triage v1.5, word for word
+                     r"ORDER GUARD\b[^\n]*\bFILLED after an error|"
+                     r"ORDER GUARD\b[^\n]*\bleftover working order\(s\)[^\n]*\bFILLED before the cancel|"
+                     r"ORDER GUARD\b[^\n]*\brestart could not clear its working orders", re.IGNORECASE)
 STATUS_KINDS = ("working", "recovered", "info", "critical")
 
 # v0.5.0 (ROUTE.3) windows
