@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# day_trader_pro/menu_registry.sh — v1.29
+# day_trader_pro/menu_registry.sh — v1.30
+# v1.30 (2026-12-26) — dtp r624 / MENU.2. The MAINTENANCE item read "Bake only (sync, no restart - RTH-safe)"; since dtp
+#   r621 (DEPLOY.1, wake_and_bake v1.13) `--bake-only` is REFUSED from the 09:15 wake to the close on a trading day
+#   (13:00 on a half day) unless the run carries --live-fault, so "RTH-safe" was false at the moment of choosing. It
+#   reads "Bake only (sync, no restart - refused 09:15-close)" and its function is mi_bake_only_sync_no_restart (the
+#   old id named "rth_safe"). Same command; label and function id only.
 # v1.29 (2026-11-21) — dtp r571 / OTV5 r141 (the 11-21 brief R5a). The FLEET item reads "Ramp TOP
 #   (OT_BREAKOUT_BUDGET_USD, Breakout only - dormant) & spot": the key is read only by Breakout's _size_geometry (OTV5
 #   risk/risk_manager.py), Breakout is dormant since OTV5 r110, and the live setups size on OT_RISK_USD. Label only.
@@ -287,7 +292,7 @@ MENU=(
 
   "SECTION|MAINTENANCE (wake_and_bake) - prerequisite order"
   "ITEM|Wake|mi_wake_one_all_some"
-  "ITEM|Bake only (sync, no restart - RTH-safe)|mi_bake_only_sync_no_restart_rth_safe"
+  "ITEM|Bake only (sync, no restart - refused 09:15-close)|mi_bake_only_sync_no_restart"
   "ITEM|Leave on (wake, sync, restart - fleet stays up)|mi_leave_on_skip_shutdown"
   "ITEM|Hotfix launcher (repo synch & flush)|mi_hotfix_launcher_repo_synch_flush"
   "ITEM|FULL (wake->bake->restart->STOP)|mi_full_wake_bake_restart_stop"

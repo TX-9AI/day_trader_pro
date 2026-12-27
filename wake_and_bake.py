@@ -1,4 +1,8 @@
-# day_trader_pro/wake_and_bake.py — v1.13
+# day_trader_pro/wake_and_bake.py — v1.14
+# v1.14 (2026-12-26) — dtp r624 / MENU.2 — HELP TEXT ONLY. The module help's --bake-only entry still said "Safe to run
+#   inside RTH (mirrors `fleet.py update --no-restart`)"; since v1.13 bake is refused from the 09:15 wake to the close
+#   unless --live-fault. Corrected below (the old words struck, not silently rewritten), with the menu label
+#   (menu_registry v1.30). No behaviour change.
 # v1.13 (2026-12-24) — dtp r621 / DEPLOY.1 (REC-20261223-10) — NO RESTART OR CODE SYNC FROM THE 09:15 WAKE TO THE
 #   CLOSE UNLESS IT REPAIRS A LIVE FAULT. The guard below refused only `full`, only from 09:30, and `--force` passed it
 #   with nothing recorded. Now `full` (restarts every bot) and `bake` (syncs new code onto running boxes - a deploy)
@@ -105,8 +109,12 @@ Modes:
                     restart, no shutdown.
   --bake-only       fleet already awake: PING → BAKE → VERIFY. Syncs files to
                     disk and does NOT restart anything — running bots keep their
-                    in-memory code until a later restart. Safe to run inside RTH
-                    (mirrors `fleet.py update --no-restart`).
+                    in-memory code until a later restart. (Mirrors `fleet.py
+                    update --no-restart`.)
+                    ⚠️ CORRECTION 2026-12-26 (v1.14): THIS ENTRY ALSO READ "Safe
+                    to run inside RTH". Since v1.13 (dtp r621) bake is REFUSED
+                    from the 09:15 wake to the close on a trading day (13:00 on
+                    a half day) unless the run carries --live-fault "why".
                     ⚠️ CORRECTION 2026-09-06: THIS LINE READ "…VERIFY, then
                     STOP" AND HAS BEEN WRONG SINCE IT WAS WRITTEN. Bake does
                     NOT stop the fleet. The `finally` block stops boxes only
@@ -730,8 +738,10 @@ def main(argv):
                        # not sweep this string. Three readers answer "does
                        # bake-only restart": the docstring (:76, right since
                        # r301), the menu label "Bake only (sync, no restart -
-                       # RTH-safe)" (right), and THIS ONE — which is what an
-                       # operator reads at the moment of choosing a mode.
+                       # RTH-safe)" (right then; since v1.13 bake is refused
+                       # 09:15-close, and v1.14 / menu_registry v1.30 relabel
+                       # it "refused 09:15-close"), and THIS ONE — which is what
+                       # an operator reads at the moment of choosing a mode.
                        # C.30: when a rule changes, sweep its readers.
                        help="fleet already awake: PING + git sync + VERIFY; "
                             "syncs files and does NOT restart (v1.13: refused 09:15-close "

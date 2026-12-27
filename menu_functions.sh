@@ -1,4 +1,7 @@
-# day_trader_pro/menu_functions.sh — v1.83
+# day_trader_pro/menu_functions.sh — v1.84
+# v1.84 (2026-12-26) - dtp r624 / MENU.2. mi_bake_only_sync_no_restart_rth_safe is mi_bake_only_sync_no_restart and its
+#   comment reads "refused 09:15-close": since dtp r621 (DEPLOY.1) wake_and_bake --bake-only is refused from the 09:15
+#   wake to the close on a trading day unless --live-fault, so "RTH-safe" was false. The command is unchanged.
 # v1.83 (2026-11-27) - dtp r593 / FLEETCUT.1. The conductor's VERIFY ONE BOX defaults to QQQ, not NVDA: NVDA was retired
 #   2026-11-27 (its instance terminated), so the default named a box that no longer exists. Input examples name QQQ.
 # v1.82 (2026-11-15) - dtp r564 / OTV5 r125 (HYG.28). mi_orb_budget_fleet's label and comment name OT_BREAKOUT_BUDGET_USD,
@@ -591,8 +594,8 @@ mi_wake_one_all_some() {
     echo; SC=$(ask_scope); $PY wake_and_bake.py --wake-only $SC; pause
 }
 
-# Bake only (sync, no restart - RTH-safe)
-mi_bake_only_sync_no_restart_rth_safe() {
+# Bake only (sync, no restart - refused 09:15-close unless --live-fault; dtp r621 DEPLOY.1)
+mi_bake_only_sync_no_restart() {
     echo; $PY wake_and_bake.py --bake-only; pause
 }
 

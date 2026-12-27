@@ -2,7 +2,8 @@
 
 _README updated 2026-10-25 (DOC.7): the fleet runs **OTV5**, not options_trader_v3. 2026-11-21 (dtp r569, RECAP.1): the
 evening timer chain below, with the daily recap PDF. 2026-12-05 (dtp r599, WAKE.1): no floor, no discretionary
-selection - every tagged box wakes and trades; selector.py is gone._
+selection - every tagged box wakes and trades; selector.py is gone. 2026-12-26 (dtp r624, MENU.2): bake-only is not
+RTH-safe - it is refused from the 09:15 wake to the close unless --live-fault (dtp r621)._
 
 Autonomous control layer that unifies **market_brief_v1** (the morning research
 brief) and the **OTV5** trading fleet (`TX-9AI/OTV5`; every box since its
@@ -176,7 +177,7 @@ discretionary selection (the operator, 2026-12-04); `selector.py`,
 | `rotate_tokens.py` / `verify_creds_remote.py` | token rotation (comma/space subsets) + remote credential verification |
 | `migrate_data_layout.sh` | one-time migration to the canonical `data/harvest/<date>/` layout |
 | `install_morning_timer.sh` / `install_eod_timer.sh` / `install_eod_conductor.sh` / `install_regime_timer.sh` | systemd timer installers for the daily chain |
-| `devtools.sh` | **v1.22** — the operator menu: mock spool-up, EOD, fleet ops, option 23 FULL wake→bake→restart→STOP deploy, 25 bake-only (RTH-safe sync, no restart), **27 EMERGENCY STOP**, 39 manual consolidation re-run, 40 excursion report, 41 trade breakdown, 42–46 regime replay/diary/backfill, 47 A2 co-occurrence + HTF drift, 48 live P&L, 49 backfill missing OHLC, 50 EOD conductor, 51 OHLC 21-day fetch, 52 rotate fleet tokens, 53 audit creds, 54 Verify. (Numbering is post-v1.18, which renumbered the whole menu sequentially — items had drifted as features were appended. Banner/header drift fixed 2026-07-23; v1.21's unbound-variable regression fixed in v1.22.) (Menu items run as child processes — they cannot `cd` your shell; use `alias otv3='cd ~/options-trader-v3 && source venv/bin/activate'`.) |
+| `devtools.sh` | **v1.22** — the operator menu: mock spool-up, EOD, fleet ops, option 23 FULL wake→bake→restart→STOP deploy, 25 bake-only (sync, no restart; refused 09:15-close since dtp r621), **27 EMERGENCY STOP**, 39 manual consolidation re-run, 40 excursion report, 41 trade breakdown, 42–46 regime replay/diary/backfill, 47 A2 co-occurrence + HTF drift, 48 live P&L, 49 backfill missing OHLC, 50 EOD conductor, 51 OHLC 21-day fetch, 52 rotate fleet tokens, 53 audit creds, 54 Verify. (Numbering is post-v1.18, which renumbered the whole menu sequentially — items had drifted as features were appended. Banner/header drift fixed 2026-07-23; v1.21's unbound-variable regression fixed in v1.22.) (Menu items run as child processes — they cannot `cd` your shell; use `alias otv3='cd ~/options-trader-v3 && source venv/bin/activate'`.) |
 | `tests/` | `backtest_harness.py` (21-day 1m tape harness), `ohlc_fetch.py` |
 
 Historically control-side in the **options_trader_v3 repo**:
