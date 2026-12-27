@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_saturday_brief.py  v3.0
+day_trader_pro/tests/check_saturday_brief.py  v3.1
+v3.1  2026-12-27  dtp r636 / SCORE.3. S49's spec anchor accepts v3.5 or later (spec v3.6 adds the live scoreboard;
+      v3.0's exact v3.5 anchor is red on it). Nothing else changes; the scoreboard's own gate is
+      tests/check_scoreboard_weekly.py.
 v3.0  2026-12-27  dtp r635 / SAT.11 (REC-20261128-19). saturday_brief v2.5 counts a brief only when it is whole (300+
       lines and the four v3 part headers), so S51's stub claude (the shared fake, which writes "# fake") now hands off
       to a scratch inner stub (FAKE_AUTH_INNER) that writes a full brief; S51 still asserts PRODUCED, the token in the
@@ -1265,7 +1268,7 @@ ck("S49", bool(_body49) and not _stale49
    and "Saturday 12-05, the last run" in p and "through 12-05, the last run" in _body49
    and all(("RETIRED 2026-11-27" in w or "retired 2026-11-27" in w) and "1 / 1 / 3" in w
            and "the list and the bar stay as sealed" in w for w in (_w49p, _w49s))
-   and "**v3.5 ·" in spec and spec.startswith("# THE SATURDAY BRIEF — spec v3.5"),
+   and "**v3.5 ·" in spec and re.match(r"# THE SATURDAY BRIEF — spec v3\.([5-9]|\d\d)\n", spec) is not None,
    "the QQQ cash date is Mon 2026-11-30 in the prompt and the spec's body (stale: %s), 4.2's window kept, the watch "
    "list's NVDA/AMD/META retired 2026-11-27 with forward n 1 / 1 / 3 (prompt %r)" % (_stale49, _w49p[:60]))
 

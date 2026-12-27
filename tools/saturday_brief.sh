@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
-# day_trader_pro/tools/saturday_brief.sh — v2.5
+# day_trader_pro/tools/saturday_brief.sh — v2.6
+# v2.6 (2026-12-27) — dtp r636 / SCORE.3 (operator-approved build 2026-12-27; the scoreboard is top priority, 12-04).
+#   THE LIVE SCOREBOARD SITS AT THE TOP OF THE BRIEF, AND NO MODEL COMPUTES IT. Before the session the wrapper runs
+#   tools/scoreboard_weekly.py (read only, local files, timeout SB_TIMEOUT_S = 300 s) into $WORK/scoreboard_weekly.md
+#   and .json; a failure writes a NOT MEASURED block there instead (the rc named) and the run goes on. The run
+#   parameters name the file (SCOREBOARD). After the session, on a full brief only, the file is spliced in VERBATIM
+#   under the brief's title (the first "# " line in its first 5 lines, else line 1) between the SB_BEGIN / SB_END
+#   comment markers (an earlier block between them is replaced, so a re-run never doubles it), then one
+#   "SCOREBOARD inserted lines=N" ledger line, and the PRODUCED line as before. A short brief is set aside untouched.
+#   Gate runs with SATURDAY_BRIEF_CLAUDE set skip the scorer (as they skip study_dispatch cleanup) unless
+#   SATURDAY_BRIEF_SCOREBOARD names a stand-in scorer (for the gate only). Gate NEW tests/check_scoreboard_weekly.py.
 # v2.5 (2026-12-27) — dtp r635 / SAT.11 (REC-20261128-19, operator-approved fix-here-first). THE BRIEF COUNTS ONLY
 #   WHEN IT IS WHOLE, AND A USAGE LIMIT IS A RETRY, NOT A SILENT FAILURE. 11-28 the 03:00 session hit the CLI's usage
 #   limit ("You've hit your 5-hour limit · resets 10:50am (UTC)"), the watchdog said ok, and the brief came from a
@@ -295,6 +305,39 @@ CLAUDE_BIN="${SATURDAY_BRIEF_CLAUDE:-claude}"
   claude_auth_prepare() { CLAUDE_AUTH_SOURCE=stored_login; echo "$(date -u +%FT%TZ) claude auth: helper missing, token fetch failed, using stored login (auth=stored_login)" >> "${2:-/dev/null}"; }
   claude_auth_run() { "$@"; }; claude_auth_forget() { :; }; }
 FAILED_FLAG="${SATURDAY_BRIEF_FAILED_FLAG:-/home/ubuntu/SATURDAY_BRIEF_FAILED.txt}"
+# ── v2.6 (SCORE.3): THE LIVE SCOREBOARD, COMPUTED HERE, SPLICED IN VERBATIM ──────────────────────────────────
+SB_PY="${SATURDAY_BRIEF_SCOREBOARD:-$(dirname "$(readlink -f "$0")")/scoreboard_weekly.py}"   # override: gate only
+SB_MD="$WORK/scoreboard_weekly.md"
+SB_TIMEOUT_S=300
+SB_BEGIN="<!-- LIVE SCOREBOARD BEGIN (tools/scoreboard_weekly.py, inserted verbatim by saturday_brief.sh) -->"
+SB_END="<!-- LIVE SCOREBOARD END -->"
+sb_wanted() { [ -z "${SATURDAY_BRIEF_CLAUDE:-}" ] || [ -n "${SATURDAY_BRIEF_SCOREBOARD:-}" ]; }
+run_scoreboard() {   # -> $SB_MD always exists after it (the page, or a NOT MEASURED block naming the rc)
+  local py=/home/ubuntu/day_trader_pro/venv/bin/python rc
+  [ -x "$py" ] || py=python3
+  rm -f "$SB_MD"
+  timeout "$SB_TIMEOUT_S" "$py" -I "$SB_PY" --md "$SB_MD" --json "$WORK/scoreboard_weekly.json" >> "$LOG" 2>&1
+  rc=$?
+  if [ "$rc" != 0 ] || [ ! -s "$SB_MD" ]; then
+    printf '## LIVE SCOREBOARD — NOT MEASURED\n\nscoreboard_weekly.py rc=%s (see %s); no figure is given here.\n' \
+      "$rc" "$LOG" > "$SB_MD"
+    echo "$(date -u +%FT%TZ) SCOREBOARD not_measured rc=$rc" >> "$LEDGER"
+  fi
+}
+splice_scoreboard() {   # $1 the brief, $2 the scoreboard page: the page between the markers under the title
+  local tmp="$1.sb.$$"
+  awk -v sb="$2" -v B="$SB_BEGIN" -v E="$SB_END" '
+    function emit(  l) { print B; print ""; while ((getline l < sb) > 0) print l; close(sb); print ""; print E }
+    $0 == B { skip = 1; next }
+    skip { if ($0 == E) skip = 0; next }
+    { buf[++n] = $0 }
+    END {
+      t = 0
+      for (i = 1; i <= n && i <= 5; i++) if (buf[i] ~ /^# /) { t = i; break }
+      if (t == 0) emit()
+      for (i = 1; i <= n; i++) { print buf[i]; if (i == t) emit() }
+    }' "$1" > "$tmp" && mv -f "$tmp" "$1"
+}
 # ── v2.5 (SAT.11): A BRIEF IS WHOLE OR IT IS NOT A BRIEF ──────────────────
 # 11-28 a session stopped by the usage limit and the watchdog's bare `-f` test read "ok". A file is the brief only
 # with FULL_MIN_LINES lines and the four v3 part headers; anything less is set aside as .partial.md and retried.
@@ -465,6 +508,7 @@ if [ "${1:-}" = "--dry" ]; then
   echo "  prior_work: $PRIOR_WORK"
   echo "  trees:  $TREES"
   echo "  budget: ${BUDGET_S}s (deadline $DEADLINE_ET ET)"
+  echo "  scoreboard: $SB_PY -> $SB_MD (spliced under the brief's title after the session)"
   echo "  auth:   the OAuth token from SSM at run time, else the stored login (not fetched by --dry)"
   [ -f "$PROMPT_FILE" ] && echo "  prompt file present ($(wc -l < "$PROMPT_FILE") lines)" \
                         || echo "  ⚠️ PROMPT FILE MISSING"
@@ -528,6 +572,9 @@ else _fri="NO state.json: Friday's run did not happen (2B FALLBACK 1)"; fi
 # v2.3 (SD.3): the week's weeknight runs, Monday to Thursday night, each in its own folder of this WORK
 _nightly="$(ls -d "$WORK"/study_dispatch_nightly_20??-??-?? 2>/dev/null | tr '\n' ' ')"
 [ -n "$_nightly" ] || _nightly="none this week"
+# v2.6 (SCORE.3): the scoreboard before the session; the session reads it, the wrapper inserts it after
+if sb_wanted; then run_scoreboard; _sbline="$SB_MD (inserted verbatim at the top of the brief after you finish)"
+else _sbline="not run (gate)"; fi
 claude_auth_prepare "$CLAUDE_BIN" "$LOG"
 _log0=$(stat -c %s "$LOG" 2>/dev/null || echo 0)   # v2.5: this run's part of the log starts here
 claude_auth_run timeout "$BUDGET_S" "$CLAUDE_BIN" -p $ISOLATE "$(cat "$PROMPT_FILE")
@@ -540,6 +587,7 @@ RUN PARAMETERS (from the wrapper; use them exactly):
   TREES   the trees this brief reports on (3A, 3B and the header): $TREES
   STUDIES Friday night's study dispatch (2B): $WORK/study_dispatch — $_fri
   NIGHTLY the week's weeknight study runs (2B, collect each with study_dispatch.py status --out): $_nightly
+  SCOREBOARD  the live scoreboard (read it; never copy it into the brief): $_sbline
   DEADLINE    you are stopped at $_deadline_hm ET; have the file written well before it" \
   --allowedTools "$TOOLS" >> "$LOG" 2>&1
 rc=$?
@@ -553,6 +601,11 @@ if [ -z "${SATURDAY_BRIEF_CLAUDE:-}" ] && [ -f "$_SD" ]; then
     || echo "  ⚠️ study_dispatch cleanup rc=$? — see $LOG" | tee -a "$LOG"
 fi
 if full_brief "$OUT"; then
+  if sb_wanted && [ -s "$SB_MD" ]; then    # v2.6: the scoreboard, verbatim, under the title
+    splice_scoreboard "$OUT" "$SB_MD" \
+      && echo "$(date -u +%FT%TZ) SCOREBOARD inserted lines=$(wc -l < "$SB_MD") $OUT" >> "$LEDGER" \
+      || echo "$(date -u +%FT%TZ) SCOREBOARD splice_failed $OUT" >> "$LEDGER"
+  fi
   echo "  ✅ brief written: $OUT ($(wc -l < "$OUT") lines)" | tee -a "$LOG"
   echo "$(date -u +%FT%TZ) PRODUCED fallback lines=$(wc -l < "$OUT") $OUT" >> "$LEDGER"
   exit 0

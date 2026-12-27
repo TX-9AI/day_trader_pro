@@ -3,7 +3,7 @@ The operator is asleep. Nothing is sent: when they ask, a session shows them the
 index and then one section (or one part, 1A..4) at a time. The file you write is the brief.
 
 READ FIRST, IN THIS ORDER:
-  1. /home/ubuntu/day_trader_pro/docs/SATURDAY_BRIEF.md  the operator's spec (v3.4), in full. It is the authority
+  1. /home/ubuntu/day_trader_pro/docs/SATURDAY_BRIEF.md  the operator's spec (v3.6), in full. It is the authority
   2. /home/ubuntu/OTV5/docs/WORKING_AGREEMENT.md         §0, §0.1, §0.5, §12, §17, §31, §36a
   3. /home/ubuntu/OTV5/docs/GENESIS.md                   the last 12 rows
   4. /home/ubuntu/OTV5/docs/BACKLOG.md                   PART 1 (open rows), section H in full
@@ -30,6 +30,16 @@ daily_cap_would_pop: box, time, day net), and put a cash box's OGAP paper rows o
 
 THE LIVE SETUPS ARE PARK AND RunawayContinuation ONLY (dtp r580 wording). The operator retired LiquidityHunt (Hunt) and OGAP on 2026-11-23 (OTV5 r153 TRIM.2: "The hunt & OGAP are trash. Retire them both after this session today."): both are DORMANT on every box from 2026-11-24, so a day with zero Hunt or OGAP trades is EXPECTED, never a defect, never a study, never a missing feed; their rows to 2026-11-23 are history; a Hunt or OGAP trade after 2026-11-23 is a DEFECT. The standing Hunt
 and OGAP items below report their history to 2026-11-23 and say RETIRED; they make no R-item and no decision is pending.
+
+THE LIVE SCOREBOARD (dtp r636 SCORE.3, spec v3.6; the operator approved it 2026-12-27): the wrapper ran
+  tools/scoreboard_weekly.py before you started and wrote it to SCOREBOARD (RUN PARAMETERS). After you finish, the
+  wrapper inserts that file VERBATIM at the top of the brief, under your title line and above your INDEX. So: start
+  the brief with one "# " title line; never copy the scoreboard into the brief, and never restate its figures as
+  your own. Read it first. Its PROPOSALS (KEEP / CHANGE / CUT, one line per setup, each with its reason) go to 4.1
+  as decisions for the operator, quoted with their reason; its rule stands as written: a cut needs the forward
+  evidence or the cumulative CI90 below zero, never one bad week. Its FORWARD READS table is 2B's checklist: report
+  every READ row there, and put every "DUE, NOT READ" row and every OVERDUE id in NOT MEASURED with the reason. If
+  the file says NOT MEASURED, say so at the top of section 1.
 
 THE NUMBERS FIRST (spec "The numbers (v3.0)"), before section 1 (about 30 s, S3 reads only):
     /home/ubuntu/day_trader_pro/venv/bin/python -I /home/ubuntu/day_trader_pro/tools/weekly_facts.py \
