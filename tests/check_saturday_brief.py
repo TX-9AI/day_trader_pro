@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_saturday_brief.py  v2.9
+day_trader_pro/tests/check_saturday_brief.py  v3.0
+v3.0  2026-12-27  dtp r635 / SAT.11 (REC-20261128-19). saturday_brief v2.5 counts a brief only when it is whole (300+
+      lines and the four v3 part headers), so S51's stub claude (the shared fake, which writes "# fake") now hands off
+      to a scratch inner stub (FAKE_AUTH_INNER) that writes a full brief; S51 still asserts PRODUCED, the token in the
+      claude child and in no file or output. Nothing else moves; no check dropped. The new guards: check_sat_guards.
 v2.9  2026-11-30  dtp r590 / AUTH.1 (the claude.ai sign-in expires 12-03..12-06; the operator stored a one-year OAuth token
       in SSM /otv/control/claude_oauth_token). NEW S50: --smoke with a stub aws (CLAUDE_AUTH_AWS) prints
       "smoke: auth=oauth_token" and the stub claude gets the token; --canary's ledger line reads "CANARY pass
@@ -1315,6 +1319,13 @@ ck("S50", _smoke_ok and _can_ok and _fb_ok,
    "fetch still passes as CANARY pass auth=stored_login with no token (%s)" % (_smoke_ok, _can_ok, _fb_ok))
 _AFX.set_mode(_afd, "ok")
 _AFX.reset(_afd, "claude_calls")
+# v3.0 (SAT.11): a brief is whole only at 300+ lines with the four v3 headers; the inner stub writes one
+_inner51 = os.path.join(_a, "inner51.sh")
+open(_inner51, "w").write('#!/bin/bash\nout="$(printf "%s" "$*" | sed -n "s/.*to exactly this path: \\([^ ]*\\).*/\\1/p" '
+                          '| head -1)"\n[ -n "$out" ] && { for h in "1. TRADING" "2. OUR EDGE" "3. BOT PERFORMANCE" '
+                          '"4. RECOMMENDATIONS"; do echo "## $h"; seq 1 80; done > "$out"; }\nexit 0\n')
+os.chmod(_inner51, 0o755)
+_aenv["FAKE_AUTH_INNER"] = _inner51
 _r51 = _arun()
 _led = _aread("ledger")
 _b51 = (_r51.returncode == 0 and "PRODUCED fallback" in _led and _AFX.lines(_afd, "claude_calls") == [_yes]

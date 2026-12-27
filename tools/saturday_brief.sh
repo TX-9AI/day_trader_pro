@@ -1,5 +1,21 @@
 #!/usr/bin/env bash
-# day_trader_pro/tools/saturday_brief.sh — v2.4
+# day_trader_pro/tools/saturday_brief.sh — v2.5
+# v2.5 (2026-12-27) — dtp r635 / SAT.11 (REC-20261128-19, operator-approved fix-here-first). THE BRIEF COUNTS ONLY
+#   WHEN IT IS WHOLE, AND A USAGE LIMIT IS A RETRY, NOT A SILENT FAILURE. 11-28 the 03:00 session hit the CLI's usage
+#   limit ("You've hit your 5-hour limit · resets 10:50am (UTC)"), the watchdog said ok, and the brief came from a
+#   14:42 ET rerun by hand (830 lines). Now: (a) full_brief PATH = the file exists with >= FULL_MIN_LINES (300) lines
+#   and all four v3 part headers at line start ("## 1. TRADING", "## 2. OUR EDGE", "## 3. BOT PERFORMANCE", "## 4.
+#   RECOMMENDATIONS"). The brief-exists stand-down needs a full brief (a short one is set aside as
+#   saturday_<date>.partial.md, one SET_ASIDE ledger line, and the run proceeds); after the session a full brief is
+#   PRODUCED as before, a short one is renamed .partial.md with one "PRODUCED_INCOMPLETE lines=N <path>" line and rc 1;
+#   the watchdog says ok only on a full brief and otherwise (setting a short one aside) retries once, "recovered" only
+#   when the retry leaves a full brief. (b) No brief and this run's log carries the CLI's "hit your ... limit ·
+#   resets H[:MM]am|pm (TZ)" -> "FAILED usage_limit resets=<UTC HH:MM>" instead of "FAILED fallback"; before its
+#   retry the watchdog waits until 2 min past a reset still ahead that today's (UTC) ledger names, capped at
+#   USAGE_WAIT_MAX_S (6 h), constants, never knobs (SATURDAY_BRIEF_SLEEP stands in for sleep and
+#   SATURDAY_BRIEF_NOW_EPOCH for the watchdog's clock, for the gate only).
+#   (d) PRIOR matches only saturday_YYYY-MM-DD.md (never *.partial.md or *.failed.md) and never today's.
+#   Gate tests/check_sat_guards.py G1-G7 (new); check_saturday_brief v3.0 S51's stub writes a full brief.
 # v2.4 (2026-11-30) — dtp r590 / AUTH.1. Every claude start (the brief, --smoke and so the --canary) goes through
 #   tools/claude_auth.sh: the long-lived OAuth token is fetched from SSM at run time into CLAUDE_CODE_OAUTH_TOKEN for the
 #   claude child only (the claude.ai sign-in expires 12-03..12-06); a failed fetch logs "token fetch failed, using
@@ -224,7 +240,9 @@ MARKER="${SATURDAY_BRIEF_MARKER:-/home/ubuntu/.saturday_brief_inflight}"
 # 🔑 THE PRIOR BRIEF, FOR THE WEEK-ON-WEEK DIFF: the newest saturday_*.md before today in the
 # weekly folder ONLY (v1.8: no handoffs/ fallback). Its _work folder is the --prior for botlog_scan
 # and checker_sweep; when it does not exist the session is told NONE and why.
-PRIOR="$(ls -1 "$WEEKLY"/saturday_20*.md 2>/dev/null | grep -v "saturday_${STAMP}.md" | sort | tail -1)"
+# v2.5 (SAT.11): only saturday_YYYY-MM-DD.md is a brief; a .partial.md / .failed.md never is, nor today's.
+PRIOR="$(ls -1 "$WEEKLY"/saturday_20*.md 2>/dev/null | grep -E '/saturday_20[0-9]{2}-[0-9]{2}-[0-9]{2}\.md$' \
+         | grep -v "saturday_${STAMP}.md" | sort | tail -1)"
 if [ -n "$PRIOR" ] && [ -d "${PRIOR%.md}_work" ]; then
   PRIOR_WORK="${PRIOR%.md}_work"
 elif [ -n "$PRIOR" ]; then
@@ -277,6 +295,37 @@ CLAUDE_BIN="${SATURDAY_BRIEF_CLAUDE:-claude}"
   claude_auth_prepare() { CLAUDE_AUTH_SOURCE=stored_login; echo "$(date -u +%FT%TZ) claude auth: helper missing, token fetch failed, using stored login (auth=stored_login)" >> "${2:-/dev/null}"; }
   claude_auth_run() { "$@"; }; claude_auth_forget() { :; }; }
 FAILED_FLAG="${SATURDAY_BRIEF_FAILED_FLAG:-/home/ubuntu/SATURDAY_BRIEF_FAILED.txt}"
+# ── v2.5 (SAT.11): A BRIEF IS WHOLE OR IT IS NOT A BRIEF ──────────────────
+# 11-28 a session stopped by the usage limit and the watchdog's bare `-f` test read "ok". A file is the brief only
+# with FULL_MIN_LINES lines and the four v3 part headers; anything less is set aside as .partial.md and retried.
+FULL_MIN_LINES=300
+USAGE_WAIT_MAX_S=21600                            # the watchdog waits at most 6 h for a usage-limit reset
+PARTIAL="${OUT%.md}.partial.md"
+SLEEP_BIN="${SATURDAY_BRIEF_SLEEP:-sleep}"        # for the gate only: a stub that records the wait
+WD_NOW="${SATURDAY_BRIEF_NOW_EPOCH:-}"            # for the gate only: the watchdog's clock (epoch s); empty = now
+full_brief() {
+  [ -f "$1" ] || return 1
+  [ "$(wc -l < "$1")" -ge "$FULL_MIN_LINES" ] || return 1
+  local h
+  for h in "## 1. TRADING" "## 2. OUR EDGE" "## 3. BOT PERFORMANCE" "## 4. RECOMMENDATIONS"; do
+    awk -v h="$h" 'index($0, h) == 1 { f = 1 } END { exit !f }' "$1" || return 1
+  done
+  return 0
+}
+set_aside() {   # a short brief at OUT -> PARTIAL; prints its line count
+  local n; n=$(wc -l < "$OUT"); mv -f "$OUT" "$PARTIAL"; echo "$n"
+}
+# the CLI's usage-limit line in a log text on stdin -> the reset as UTC HH:MM ("unknown" when unreadable), else nothing
+usage_reset() {
+  local m hm ap tz
+  m="$(grep -i "hit your .*limit" | grep -oE "resets [0-9]{1,2}(:[0-9]{2})? ?(am|pm) \([A-Za-z_/+-]+\)" | tail -1)"
+  [ -n "$m" ] || return 0
+  hm="$(printf '%s' "$m" | sed -E 's/^resets ([0-9]{1,2})(:[0-9]{2})? ?(am|pm).*/\1\2/')"
+  ap="$(printf '%s' "$m" | sed -E 's/^resets [0-9:]+ ?(am|pm).*/\1/')"
+  tz="$(printf '%s' "$m" | sed -E 's/.*\(([^)]*)\)$/\1/')"
+  case "$hm" in *:*) ;; *) hm="$hm:00" ;; esac
+  date -u -d "TZ=\"$tz\" $hm $ap" +%H:%M 2>/dev/null || echo unknown     # a bare clock time is today in $tz
+}
 
 # ── 🔴 --continue IS FORBIDDEN HERE, AND THIS IS MEASURED ──────────────────
 # `claude -p --continue` does NOT fork a new conversation. It APPENDS TO THE
@@ -314,18 +363,35 @@ ISOLATE="--session-id $SESSION_ID"
 # no brief exists by then, nothing else in this arrangement is going to notice
 # — so it records a DEGRADED line the operator can see and makes ONE retry.
 if [ "${1:-}" = "--watchdog" ]; then
-  if [ -f "$OUT" ]; then
+  if full_brief "$OUT"; then
     echo "$(date -u +%FT%TZ) WATCHDOG ok $OUT" >> "$LEDGER"
     echo "  watchdog: brief present for $STAMP."
     exit 0
   fi
-  echo "$(date -u +%FT%TZ) WATCHDOG DEGRADED no brief for $STAMP — retrying once" >> "$LEDGER"
-  echo "  🔴 watchdog: NO BRIEF for $STAMP. Retrying once."
+  if [ -f "$OUT" ]; then    # v2.5: a short brief is not a brief
+    _n=$(set_aside)
+    echo "$(date -u +%FT%TZ) WATCHDOG DEGRADED short brief lines=$_n set aside as $PARTIAL — retrying once" >> "$LEDGER"
+  else
+    echo "$(date -u +%FT%TZ) WATCHDOG DEGRADED no brief for $STAMP — retrying once" >> "$LEDGER"
+  fi
+  echo "  🔴 watchdog: NO FULL BRIEF for $STAMP. Retrying once."
+  # v2.5: a usage limit named in today's ledger with its reset still ahead -> wait until 2 min past it (cap 6 h)
+  _now_s="${WD_NOW:-$(date +%s)}"; _today="$(date -u -d "@$_now_s" +%F)"
+  _rs="$(grep "^${_today}T.* FAILED usage_limit resets=[0-9]" "$LEDGER" 2>/dev/null | tail -1 \
+         | sed -n 's/.* resets=\([0-9][0-9]:[0-9][0-9]\).*/\1/p')"
+  if [ -n "$_rs" ]; then
+    _w=$(( $(date -u -d "$_today $_rs" +%s) + 120 - _now_s ))
+    if [ "$_w" -gt 0 ]; then
+      [ "$_w" -gt "$USAGE_WAIT_MAX_S" ] && _w=$USAGE_WAIT_MAX_S
+      echo "$(date -u +%FT%TZ) WATCHDOG WAIT usage_limit resets=$_rs wait=${_w}s" >> "$LEDGER"
+      "$SLEEP_BIN" "$_w"
+    fi
+  fi
   bash "$0" >> "$LOG" 2>&1
-  if [ -f "$OUT" ]; then
+  if full_brief "$OUT"; then
     echo "$(date -u +%FT%TZ) WATCHDOG recovered $OUT" >> "$LEDGER"; exit 0
   fi
-  echo "$(date -u +%FT%TZ) WATCHDOG FAILED brief missing after retry" >> "$LEDGER"
+  echo "$(date -u +%FT%TZ) WATCHDOG FAILED no full brief after retry" >> "$LEDGER"
   # A marker the operator trips over, since nothing here may page him (§17).
   printf 'SATURDAY BRIEF DID NOT RUN on %s — see %s\n' "$STAMP" "$LEDGER" \
     > "$FAILED_FLAG"
@@ -421,10 +487,14 @@ if [ ! -f "$PROMPT_FILE" ]; then
   echo "$(date -u +%FT%TZ) REFUSED no_prompt $PROMPT_FILE" >> "$LEDGER"
   exit 1
 fi
-if [ -f "$OUT" ]; then
+if full_brief "$OUT"; then
   echo "  brief already written for $STAMP — the standing session got there first; exiting."
   echo "$(date -u +%FT%TZ) STOOD_DOWN brief_exists $OUT" >> "$LEDGER"
   exit 0
+elif [ -f "$OUT" ]; then    # v2.5: a short brief is set aside and the run goes on
+  _n=$(set_aside)
+  echo "  ⚠️ a SHORT brief ($_n lines) was at $OUT — set aside as $PARTIAL; running."
+  echo "$(date -u +%FT%TZ) SET_ASIDE short brief lines=$_n $PARTIAL" >> "$LEDGER"
 fi
 if [ -f "$MARKER" ]; then
   # ⚠️ AN IN-FLIGHT MARKER THAT NEVER CLEARS WOULD SILENCE THIS FALLBACK
@@ -459,6 +529,7 @@ else _fri="NO state.json: Friday's run did not happen (2B FALLBACK 1)"; fi
 _nightly="$(ls -d "$WORK"/study_dispatch_nightly_20??-??-?? 2>/dev/null | tr '\n' ' ')"
 [ -n "$_nightly" ] || _nightly="none this week"
 claude_auth_prepare "$CLAUDE_BIN" "$LOG"
+_log0=$(stat -c %s "$LOG" 2>/dev/null || echo 0)   # v2.5: this run's part of the log starts here
 claude_auth_run timeout "$BUDGET_S" "$CLAUDE_BIN" -p $ISOLATE "$(cat "$PROMPT_FILE")
 
 RUN PARAMETERS (from the wrapper; use them exactly):
@@ -481,12 +552,23 @@ if [ -z "${SATURDAY_BRIEF_CLAUDE:-}" ] && [ -f "$_SD" ]; then
   timeout 900 /home/ubuntu/day_trader_pro/venv/bin/python "$_SD" cleanup >> "$LOG" 2>&1 \
     || echo "  ⚠️ study_dispatch cleanup rc=$? — see $LOG" | tee -a "$LOG"
 fi
-if [ -f "$OUT" ]; then
+if full_brief "$OUT"; then
   echo "  ✅ brief written: $OUT ($(wc -l < "$OUT") lines)" | tee -a "$LOG"
   echo "$(date -u +%FT%TZ) PRODUCED fallback lines=$(wc -l < "$OUT") $OUT" >> "$LEDGER"
   exit 0
 fi
+if [ -f "$OUT" ]; then      # v2.5: written but not whole - the watchdog retries
+  _n=$(set_aside)
+  echo "  🔴 the brief is INCOMPLETE ($_n lines, or a v3 part header missing) — set aside as $PARTIAL" | tee -a "$LOG"
+  echo "$(date -u +%FT%TZ) PRODUCED_INCOMPLETE lines=$_n $PARTIAL" >> "$LEDGER"
+  exit 1
+fi
 [ "$rc" = "124" ] && echo "  🔴 the session hit the $DEADLINE_ET ET deadline (timeout rc=124)" | tee -a "$LOG"
 echo "  🔴 NO BRIEF WRITTEN (claude rc=$rc) — see $LOG" | tee -a "$LOG"
-echo "$(date -u +%FT%TZ) FAILED fallback rc=$rc" >> "$LEDGER"
+_rs="$(tail -c +$(( _log0 + 1 )) "$LOG" 2>/dev/null | usage_reset)"
+if [ -n "$_rs" ]; then      # v2.5: the usage limit - the watchdog waits for the reset, then retries
+  echo "$(date -u +%FT%TZ) FAILED usage_limit resets=$_rs rc=$rc" >> "$LEDGER"
+else
+  echo "$(date -u +%FT%TZ) FAILED fallback rc=$rc" >> "$LEDGER"
+fi
 exit 1
