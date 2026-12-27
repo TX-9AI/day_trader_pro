@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/morning_check.py — v1.7
+day_trader_pro/tools/morning_check.py — v1.8
+v1.8  2026-12-27  dtp r626 / BAL.2 (REC-20261226-1) — THE 09:19 WAKE RUN READS EACH LIVE BOX'S BALANCE-CONTINUITY VERDICT.
+      OTV5 r228 (BAL.1) makes a LIVE box log one "[balance-continuity] START verdict=GREEN|RED|NOPRIOR|UNREAD
+      reasons=..." line at every start (today's cash against the stored prior close and every broker transaction since
+      it) and one "... EOD verdict=..." line after the close; a RED pages from the box. BOX_WAKE now also ships NEW
+      BOX_BALANCE (stdlib, read only, on the box): from bot.log, the latest START verdict since the CURRENT bot's start
+      line (the BOX_BROKER rule) and the latest EOD verdict before 00:00 ET (the last close). Only the verdict word, the
+      reason words (each from the fixed list OTV5 writes) and the stamps leave the box - never a log line, a dollar
+      amount, an account number or a credential. Control, LIVE boxes only (the broker record's mode; a paper box is
+      skipped): START RED or the last close's EOD RED = RED ("BALANCE: money movement / mismatch - <reasons>");
+      NOPRIOR (no stored prior close: the first live day), UNREAD (a broker read failed: the broker line above and
+      OTV5 r220 cover it) or NO verdict line since the bot started = AMBER; GREEN = ok. The one line names
+      "balance LIVE g/n GREEN" when a LIVE box reported a balance record. Nothing else changes.
 v1.7  2026-12-26  dtp r622 / MCHK.1 (REC-20261222-5) — A BOX WHOSE SSH ANSWERS 255 IS ASKED ONCE MORE BEFORE IT IS RED.
       The 09:50 hunt and 11:10 park runs read each running box's SHADOW_STATUS over one ssh fan-out; a box whose ssh
       exits 255 (the ssh client's own failure: connect refused / reset / timed out, not the script's answer) was RED
@@ -92,7 +104,7 @@ from datetime import datetime
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-__version__ = "1.7"
+__version__ = "1.8"
 
 OTV5 = os.environ.get("DTP_OTV5_TREE", os.path.expanduser("~/OTV5"))
 REPORT_DIR = os.environ.get("DTP_MORNING_CHECK_DIR", os.path.expanduser("~/reviews/morning_check"))
@@ -130,6 +142,8 @@ o["timers"] = sorted(l.split()[-2] for l in sh("systemctl list-timers --all --no
 # v1.6 BROKER.1: the broker session of the CURRENT bot process, from bot.log since its last start line today. Only
 # stamps, a count and fixed reason words leave the box: never a log line (account numbers, credentials).
 o["broker"] = broker_state(os.path.join(H, "bot.log"), CUT)
+# v1.8 BAL.2: the balance-continuity verdicts (OTV5 r228): the verdict word, fixed reason words and stamps only.
+o["balance"] = balance_state(os.path.join(H, "bot.log"), CUT)
 print("WAKE_STATUS " + json.dumps(o))
 '''
 
@@ -181,6 +195,40 @@ def broker_state(path, cut):
                     b["bad"] += 1
     except Exception as e:
         b["state"], b["why"] = "nolog", ["unreadable %s" % type(e).__name__]
+    return b
+'''
+
+# v1.8 BAL.2 — runs on the box after BOX_BROKER (uses its _START). OTV5 r228's line:
+#   "[balance-continuity] START|EOD verdict=GREEN|RED|NOPRIOR|UNREAD reasons=a,b|- | <dollars ...>"
+# Only the phase, the verdict word, the reason words from the fixed list and the stamps are kept; the rest of the
+# line (dollar amounts) never leaves the box.
+BOX_BALANCE = r'''
+_BAL = _re.compile(r"\[balance-continuity\] (START|EOD) verdict=(GREEN|RED|NOPRIOR|UNREAD) reasons=([a-z_,-]+)")
+_BAL_REASONS = ("money_movement", "crypto", "unrecognised", "cash_gap", "pnl_gap")
+def balance_state(path, cut):
+    b = {"start": None, "eod": None}
+    if not os.path.exists(path):
+        return b
+    started = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                m = _START.match(ln)
+                if m:
+                    if m.group(1) >= cut:
+                        started, b["start"] = m.group(1), None
+                    continue
+                k = _BAL.search(ln)
+                if not k:
+                    continue
+                rec = {"verdict": k.group(2), "at": ln[:19],
+                       "reasons": [r for r in k.group(3).split(",") if r in _BAL_REASONS]}
+                if k.group(1) == "START" and started is not None:
+                    b["start"] = rec
+                elif k.group(1) == "EOD" and ln[:19] < cut:
+                    b["eod"] = rec
+    except Exception:
+        pass
     return b
 '''
 
@@ -325,9 +373,37 @@ def broker_verdict(sym, b):
     return "%s: broker state %r not understood" % (sym, st), None, None, "?"
 
 
+def balance_verdict(sym, mode, bal):
+    """v1.8 BAL.2: one LIVE box's balance-continuity record -> (red or None, amber or None, short state).
+    A paper box (or an answer with no balance record at all) -> (None, None, None): nothing to say."""
+    if mode != "LIVE" or not isinstance(bal, dict):
+        return None, None, None
+    st, eod = bal.get("start"), bal.get("eod")
+    if isinstance(eod, dict) and eod.get("verdict") == "RED":
+        return ("%s [LIVE]: BALANCE: the last close's EOD verdict RED - money movement / mismatch (%s, %s ET)" % (
+            sym, ", ".join(eod.get("reasons") or []) or "?", _et_hm(eod.get("at")))), None, "RED"
+    if not isinstance(st, dict):
+        return None, ("%s [LIVE]: no balance-continuity START verdict since the bot started (OTV5 r228 logs one at "
+                      "every live start)" % sym), "none"
+    v, why = st.get("verdict"), ", ".join(st.get("reasons") or []) or "?"
+    if v == "RED":
+        return ("%s [LIVE]: BALANCE: START verdict RED - money movement / mismatch (%s, %s ET)" % (
+            sym, why, _et_hm(st.get("at")))), None, "RED"
+    if v == "NOPRIOR":
+        return None, "%s [LIVE]: balance START NOPRIOR - no stored prior close yet (the first live close stores one)" \
+            % sym, "noprior"
+    if v == "UNREAD":
+        return None, "%s [LIVE]: balance START UNREAD - the broker read failed (see the broker session)" % sym, \
+            "unread"
+    if v == "GREEN":
+        return None, None, "GREEN"
+    return "%s [LIVE]: balance verdict %r not understood" % (sym, v), None, "?"
+
+
 def wake_script(day):
-    """v1.6: the one script the wake step ships to every box (its inputs, the broker reader, the wake read)."""
-    return "DAY = %r\nCUT = %r\n" % (day, _cut_utc(day)) + BOX_BROKER + BOX_WAKE
+    """v1.6: the one script the wake step ships to every box (its inputs, the broker reader, the wake read).
+    v1.8: and the balance-continuity reader."""
+    return "DAY = %r\nCUT = %r\n" % (day, _cut_utc(day)) + BOX_BROKER + BOX_BALANCE + BOX_WAKE
 
 
 def step_wake(day, fleet_fn=None, map_fn=None, journal_fn=None, alive_fn=None, main_head=None, behind_fn=None):
@@ -337,6 +413,7 @@ def step_wake(day, fleet_fn=None, map_fn=None, journal_fn=None, alive_fn=None, m
     behind_fn = behind_fn or docs_only_behind
     reds, notes, lines = [], [], []
     ambers, live_n, live_ok = [], 0, 0                                     # v1.6 BROKER.1
+    bal_n, bal_ok = 0, 0                                                   # v1.8 BAL.2
     timer_sets = {}
     for sym, st in recs:
         if st != "running":
@@ -378,6 +455,14 @@ def step_wake(day, fleet_fn=None, map_fn=None, journal_fn=None, alive_fn=None, m
         if b.get("mode") == "LIVE":
             live_n += 1
             live_ok += 1 if b_short == "ok" else 0
+        v_red, v_amber, v_short = balance_verdict(sym, b.get("mode"), w.get("balance"))   # v1.8 BAL.2
+        if v_red:
+            reds.append(v_red)
+        if v_amber:
+            ambers.append(v_amber)
+        if v_short is not None:
+            bal_n += 1
+            bal_ok += 1 if v_short == "GREEN" else 0
         lines.append("%-5s feed %-8s bot %-8s %s  timers %d  broker %s %s" % (
             sym, w["feed"], w["bot"], w["head"][:7], len(w["timers"]), b.get("mode") or "-", b_short))
     if timer_sets:
@@ -396,7 +481,8 @@ def step_wake(day, fleet_fn=None, map_fn=None, journal_fn=None, alive_fn=None, m
     verdict = "; ".join(x for x in (("RED: " + "; ".join(reds)) if reds else "",
                                     ("AMBER: " + "; ".join(ambers)) if ambers else "") if x) or "all GREEN"
     one = ("MORNING CHECK 09:19 wake: %d/%d up, HEAD %s, broker LIVE %d/%d ok, " % (
-        up, len(recs), (main_head or "?")[:7], live_ok, live_n) + verdict)
+        up, len(recs), (main_head or "?")[:7], live_ok, live_n)
+        + ("balance LIVE %d/%d GREEN, " % (bal_ok, bal_n) if bal_n else "") + verdict)      # v1.8 BAL.2
     notes = ["AMBER " + a for a in ambers] + notes
     return reds, notes, lines, one
 
