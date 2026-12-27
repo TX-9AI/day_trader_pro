@@ -1,4 +1,13 @@
-# day_trader_pro/fleet.py — v0.16.3
+# day_trader_pro/fleet.py — v0.16.4
+# v0.16.4 (2026-12-27) — dtp r633 / FAN.2 (REC-20261130-3, OPS.6) — A `run` FAN-OUT THAT READS A WRONG PATH FAILS
+#   LOUDLY. 2026-09-12 `echo rev=$(git -C ~/options-trader-v4 rev-parse --short HEAD)` printed an empty rev= on all
+#   fifteen boxes and "15/15 succeeded": $(...) of a failing command is empty and the echo exits 0. cmd_run now (1)
+#   refuses, before any ssh, a command naming a control-only path (CONTROL_ONLY_PATHS: options-trader-v4 and OTV5 under
+#   ~, $HOME or /home/ubuntu; a box's repo is ~/options-trader): one line naming it, exit 2, nothing run; (2) counts a
+#   box whose rc is 0 but whose stderr says a path or repo is missing (MISSING_PATH_RE: No such file or directory, not a
+#   git repository, cannot access, can't cd, cannot change to) as FAILED: its stdout is printed, then a 🚨 "rc=0 but
+#   ..." line with the matched stderr, and the Done n/m line and exit 1 count it. Other stderr on rc 0 stays a success.
+#   Gate tests/check_fanout_loud.py FL1-FL6.
 # v0.16.3 (2026-12-24) — dtp r621 / DEPLOY.1 (REC-20261223-10) — `update`, `repoint` and `reinstall` ARE REFUSED FROM THE
 #   09:15 WAKE TO THE CLOSE UNLESS THEY REPAIR A LIVE FAULT. Each puts new code on running boxes (update / repoint
 #   restart them unless --no-restart; repoint --sha and reinstall stop the bot) and none had any window: 12-23 OTV5 r216
@@ -256,6 +265,7 @@ Changelog:
 
 import argparse
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -428,6 +438,13 @@ def cmd_ping(only=None, include_all=False):
     return 0 if ok == len(running) else 1
 
 
+# v0.16.4 (FAN.2 / OPS.6): paths that exist on control only. A box's repo is ~/options-trader.
+CONTROL_ONLY_PATHS = re.compile(r"(?:~|\$HOME|\$\{HOME\}|/home/ubuntu)/(options-trader-v4|OTV5)(?![\w.-])")
+# a box that answered rc 0 while saying a path or repo is not there
+MISSING_PATH_RE = re.compile(r"No such file or directory|not a git repository|cannot access|can't cd|"
+                             r"cannot change to", re.IGNORECASE)
+
+
 def cmd_run(command, only=None, include_all=False, timeout=None):
     """🔑 `timeout` IS THE PER-BOX COMMAND BUDGET (r406).
 
@@ -439,6 +456,11 @@ def cmd_run(command, only=None, include_all=False, timeout=None):
     been moved onto it, deliberately — one change at a time on the path that
     drives the fleet.
     """
+    bad = CONTROL_ONLY_PATHS.search(command or "")
+    if bad:                                                          # v0.16.4 (FAN.2): refused before any ssh
+        print(f"🚨 REFUSED: `{bad.group(0)}` exists on control only; a box's repo is ~/options-trader. "
+              f"Nothing was run (OPS.6: a wrong path reads as blanks and exit 0).")
+        return 2
     fleet = get_fleet(only)
     running, skipped = _targets(fleet, include_all)
     budget = timeout or config.SSH_COMMAND_TIMEOUT
@@ -449,8 +471,14 @@ def cmd_run(command, only=None, include_all=False, timeout=None):
         rc, out, err = _exec(s, ip, command, timeout=timeout)
         head = f"── {s} ({ip}) "
         print(head + "─" * max(0, 50 - len(head)))
-        if rc == 0:
+        miss = MISSING_PATH_RE.search(err or "") if rc == 0 else None
+        if rc == 0 and not miss:
             print((out.rstrip() or "(no output)"))
+        elif miss:                                                   # v0.16.4 (FAN.2): rc 0 is not success here
+            fails += 1
+            if out.rstrip():
+                print(out.rstrip())
+            print(f"🚨 rc=0 but stderr says \"{miss.group(0)}\": {err.strip()[:200]}")
         else:
             fails += 1
             # 🔴 STDOUT SURVIVES A NON-ZERO EXIT. It did not until 2026-08-24,

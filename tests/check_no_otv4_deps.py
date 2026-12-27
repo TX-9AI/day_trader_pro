@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_no_otv4_deps.py  v1.2
+day_trader_pro/tests/check_no_otv4_deps.py  v1.3
+v1.3  2026-12-27  dtp r633 / FAN.2 — ALLOWED gains fleet.py (1: CONTROL_ONLY_PATHS names the frozen tree so a fleet.py run
+      command naming it is REFUSED before any ssh; it reads nothing there) and tests/check_fanout_loud.py (4: the
+      commands that must be refused, decoys). Every N1-N5 assertion unchanged, none dropped.
 v1.2  2026-11-21  dtp r571 / OTV4DEP.3 — N1 RED SINCE r569, GREEN AGAIN. dtp r569 (RECAP.1) added two references with no
       allowance. tools/daily_recap.py read the frozen BACKLOG for open rows and never found one (its PART 1 marks ⬜,
       the rows MOVED to OTV5 at otv4 r510): daily_recap v1.1 removes the read, so it gets no allowance.
@@ -57,6 +60,9 @@ ALLOWED = {
     # v1.1 — tests/. Each is a decoy, a fixture, a folder name or a named history read; none locates code to run.
     "tests/check_control_repo.py": (2, "asserts CONTROL_REPO is NOT a retired tree (v3/v4 named to be refused)"),
     "tests/check_edge_runner.py": (7, "a planted otv4 tree and the otv4-dir env decoy the runner must NOT read"),
+    # v1.3 (FAN.2) — named so they are REFUSED, never read
+    "fleet.py": (1, "CONTROL_ONLY_PATHS: a fleet.py run command naming the frozen tree is refused before any ssh"),
+    "tests/check_fanout_loud.py": (4, "the fan-out commands FL1 asserts are refused (decoys, never run)"),
     "tests/check_land_sh.py": (4, "a dash.sh fixture line the POS/NEG spec parser is exercised on"),
     "tests/check_no_otv4_deps.py": (8, "this gate's own pattern and fixtures"),
     "tests/check_otv5_paths.py": (4, "a divergent otv4 fee model / calendar the check must NOT read"),
