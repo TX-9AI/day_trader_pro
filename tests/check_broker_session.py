@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_broker_session.py  v1.0
+day_trader_pro/tests/check_broker_session.py  v1.1
+v1.1  2026-12-27  dtp r628 / CRED.1 — morning_check v1.9 calls a box "ok" only with an oauth/token 200 since the bot's
+      start (the 13.x SDK logs "TastyTrade session established" before any exchange). BS1's log carries one
+      POST /oauth/token 200 after the last start, so BS2's recovered / reports cases stay ok and test what they tested;
+      BS7's record shape adds tok_last, tok_at, tok_ok_at, tok_n and the reason words add "oauth/token refused". The
+      new states themselves (unproven, a refused token) are tests/check_cred_watch.py CW1-CW2. None dropped.
 v1.0  2026-12-24  dtp r619 / BROKER.1 (REC-20261223-6). 12-23 the 09:19 morning check read "9/9 up, HEAD bddad4c, all
       GREEN" fifteen minutes after both LIVE boxes (QQQ, SPX) logged "boot sweep [..] BLOCKED: no broker session" and
       "Broker reconcile unavailable". tools/morning_check v1.6 reads each box's broker session from its bot.log (on the
@@ -47,7 +52,7 @@ ACCT = "5WZ98765"                     # a fake account number: must never leave 
 TOKEN = "rt_FAKE_SECRET_7f3a"          # a fake token in a log line: must never leave the box script
 REASONS = {"boot sweep blocked: no broker session", "broker reconcile unavailable", "broker read failed",
            "invalid_grant", "broker sent an HTML error page", "boot sweep blocked", "Client secret mismatch",
-           "Grant deactivated", "Grant revoked"}
+           "Grant deactivated", "Grant revoked", "oauth/token refused"}
 
 
 def ck(cid, ok, why=""):
@@ -69,6 +74,7 @@ RECON = ("Broker reconcile unavailable (Couldn't parse response: {'error_code': 
          "'Client secret mismatch'} refresh_token=%s) — DB-only recovery, closed nothing." % TOKEN)
 CLEAN = "[guard] boot sweep [QQQ] clean: 0 working order(s)"
 REPORTS = "Broker reports 0 open option position(s)"
+TOK200 = 'HTTP Request: POST https://api.tastyworks.com/oauth/token "HTTP/1.1 200 OK"'      # v1.1
 
 
 def box_run(log_text):
@@ -132,6 +138,7 @@ def main():
            + L("2026-12-23 14:03:40", "INFO", "__main__", START_LIVE)
            + L("2026-12-23 14:03:44", "ERROR", "execution.order_guard", BLOCKED)
            + L("2026-12-23 14:04:31", "INFO", "__main__", START_LIVE)
+           + L("2026-12-23 14:04:32", "INFO", "httpx2", TOK200)
            + L("2026-12-23 14:04:33", "INFO", "data.tasty_client", ACCT_LOADED)
            + L("2026-12-23 14:04:36", "ERROR", "execution.order_guard", BLOCKED)
            + L("2026-12-23 14:04:36", "ERROR", "__main__", RECON))
@@ -205,7 +212,8 @@ def main():
     ck("BS6", rc6 == 0 and p6 and p6[0][0] == "info" and "broker LIVE 2/2 ok, all GREEN" in p6[0][1], "%r" % p6)
 
     # BS7 — the record's shape
-    keys_ok = all(isinstance(b, dict) and set(b) == {"mode", "started", "state", "last_ok", "last_bad", "bad", "why"}
+    keys_ok = all(isinstance(b, dict) and set(b) == {"mode", "started", "state", "last_ok", "last_bad", "bad", "why",
+                                                    "tok_last", "tok_at", "tok_ok_at", "tok_n"}
                   for b in (b1, b_ok, b_rs, b_ns, b_nl, b_pf))
     why_ok = all(set(b.get("why") or []) <= REASONS for b in (b1, b_ok, b_rs, b_ns, b_pf))
     ck("BS7", keys_ok and why_ok, "keys %s why %s" % (keys_ok, why_ok))

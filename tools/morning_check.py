@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/morning_check.py — v1.8
+day_trader_pro/tools/morning_check.py — v1.9
+v1.9  2026-12-27  dtp r628 / CRED.1 — BROKER.1'S "ok" NEEDS AN oauth/token 200 SINCE THE START. On the boxes' tastytrade
+      13.x SDK "TastyTrade session established" is logged when the Session object is built, before any token exchange
+      (the exchange is lazy), so v1.6 read a box as ok on a credential the broker had never accepted (found by r627
+      VER.2). BOX_BROKER now also reads the bot's POST /oauth/token statuses since the current start (the pattern is
+      verify_creds_remote._TOKEN, r627, injected by wake_script, not a copy) and the record carries four more fields:
+      tok_last (latest status), tok_at, tok_ok_at (latest 200), tok_n. After the read: a latest status of 400 / 401 is
+      "fail" with the reason word "oauth/token refused"; an "ok" from broker lines with no 200 since the start becomes
+      "unproven". broker_verdict: "unproven" is AMBER for any box (paper or LIVE), its line names the latest status;
+      "broker LIVE n/m ok" counts only a proven ok. Everything else in v1.6-v1.8 is unchanged (v1.8 BAL.2's
+      BOX_BALANCE ships beside it).
 v1.8  2026-12-27  dtp r626 / BAL.2 (REC-20261226-1) — THE 09:19 WAKE RUN READS EACH LIVE BOX'S BALANCE-CONTINUITY VERDICT.
       OTV5 r228 (BAL.1) makes a LIVE box log one "[balance-continuity] START verdict=GREEN|RED|NOPRIOR|UNREAD
       reasons=..." line at every start (today's cash against the stored prior close and every broker transaction since
@@ -171,8 +181,10 @@ def _kind(ln):
     if any(k in ln for k in _GOOD):
         return "ok", []
     return None, []
+_TOK = _re.compile(TOKEN_RX)
 def broker_state(path, cut):
-    b = {"mode": None, "started": None, "state": "nolog", "last_ok": None, "last_bad": None, "bad": 0, "why": []}
+    b = {"mode": None, "started": None, "state": "nolog", "last_ok": None, "last_bad": None, "bad": 0, "why": [],
+         "tok_last": None, "tok_at": None, "tok_ok_at": None, "tok_n": 0}
     if not os.path.exists(path):
         return b
     b["state"] = "nostart"
@@ -183,10 +195,18 @@ def broker_state(path, cut):
                 if m:
                     if m.group(1) >= cut:
                         b.update(mode=m.group(2), started=m.group(1), state="none", last_ok=None, last_bad=None,
-                                 bad=0, why=[])
+                                 bad=0, why=[], tok_last=None, tok_at=None, tok_ok_at=None, tok_n=0)
                     continue
                 if b["started"] is None:
                     continue
+                if "oauth/token" in ln:
+                    t = _TOK.match(ln)
+                    if t:
+                        code = int(t.group(2))
+                        b["tok_last"], b["tok_at"], b["tok_n"] = code, t.group(1), b["tok_n"] + 1
+                        if code == 200:
+                            b["tok_ok_at"] = t.group(1)
+                        continue
                 k, why = _kind(ln)
                 if k == "ok":
                     b["state"], b["last_ok"] = "ok", ln[:19]
@@ -195,6 +215,15 @@ def broker_state(path, cut):
                     b["bad"] += 1
     except Exception as e:
         b["state"], b["why"] = "nolog", ["unreadable %s" % type(e).__name__]
+        return b
+    if b["started"] is not None and b["tok_last"] in (400, 401):
+        if b["state"] != "fail" or (b["last_bad"] or "") < b["tok_at"]:
+            b["last_bad"] = b["tok_at"]
+        b["state"] = "fail"
+        b["bad"] += 1
+        b["why"] = b["why"] + (["oauth/token refused"] if "oauth/token refused" not in b["why"] else [])
+    elif b["state"] == "ok" and b["tok_ok_at"] is None:
+        b["state"] = "unproven"
     return b
 '''
 
@@ -370,6 +399,12 @@ def broker_verdict(sym, b):
         return None, None, "%s: paper, no broker line since the bot started %s ET" % (sym, since), "none"
     if st == "ok":
         return None, None, None, "ok"
+    if st == "unproven":                                                   # v1.9 CRED.1
+        last = b.get("tok_last")
+        return None, ("%s [%s]: broker session UNPROVEN - a good broker line but no oauth/token 200 since the bot "
+                      "started %s ET (latest oauth/token %s)" % (sym, mode or "?", since,
+                                                                 last if last is not None else "none")), \
+            None, "unproven"
     return "%s: broker state %r not understood" % (sym, st), None, None, "?"
 
 
@@ -402,8 +437,12 @@ def balance_verdict(sym, mode, bal):
 
 def wake_script(day):
     """v1.6: the one script the wake step ships to every box (its inputs, the broker reader, the wake read).
-    v1.8: and the balance-continuity reader."""
-    return "DAY = %r\nCUT = %r\n" % (day, _cut_utc(day)) + BOX_BROKER + BOX_BALANCE + BOX_WAKE
+    v1.8: and the balance-continuity reader. v1.9: and r627's oauth/token pattern for the broker reader."""
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    import verify_creds_remote                                             # v1.9 CRED.1: r627's oauth/token pattern
+    return ("DAY = %r\nCUT = %r\nTOKEN_RX = %r\n" % (day, _cut_utc(day), verify_creds_remote._TOKEN.pattern)
+            + BOX_BROKER + BOX_BALANCE + BOX_WAKE)
 
 
 def step_wake(day, fleet_fn=None, map_fn=None, journal_fn=None, alive_fn=None, main_head=None, behind_fn=None):

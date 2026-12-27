@@ -1,6 +1,30 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/control_watch.py — v1.1
+day_trader_pro/tools/control_watch.py — v1.2
+v1.2  2026-12-27  dtp r628 / CRED.1 — A FLEET CREDENTIAL THE BROKER REFUSES PAGES IN MINUTES, NOT NEVER. 2026-12-23 the
+      broker reset the OAuth app's client secret: from 11:10 ET every box's bot logged POST /oauth/token 400 invalid_grant
+      until the 12:53 rotation, and nothing paged for 1 h 45 min (the paper boxes log only; OTV5 ALRT.3 pages one LIVE
+      box from its 10-minute reconcile). The router-watch timer (every 2 min, already firing 09:00-16:58 ET on weekdays)
+      now runs a second step after the router check, in its own try (a failing or slow cred step cannot hold the router
+      alarm, which is decided and saved first): cred-watch, from the 09:15 wake to the close (13:00 on half days).
+      One read-only ssh fan-out (morning_check.fan_out over fleet.get_fleet + ssh_util.ssh_map, CRED_SSH_TIMEOUT_S 30 s)
+      ships a stdlib script built from verify_creds_remote.botlog_token_state (r627 VER.2, its own source and regexes,
+      not a copy) that prints per box only the bot's unit state and the token record of the CURRENT bot start: mode,
+      start stamp, exchange count, latest status + stamp, last 200 stamp, refused count. A box is REFUSED when its bot
+      is active and its latest oauth/token status since its last "Service mode" line is 400 or 401; OK on 200; anything
+      else (no exchange yet, 5xx, no start line, no answer) is unproven; a stopped bot or EC2 is not counted.
+        open   2+ running boxes (paper included) refused on one check, or one LIVE box refused on 2 checks in a row ->
+               ONE critical page "FLEET CREDENTIAL REFUSED" (or "LIVE BOX CREDENTIAL REFUSED") naming each refused box
+               with its code and ET stamp, the counts, and the likely fix (devtools menu 65 rotate the client secret
+               and grant, then 63 to verify). No reminder: one page per episode.
+        hold   while open, an unproven box keeps the refused mark it had (a box mid-restart has no exchange yet and is
+               not evidence the credential works); a box only clears on its own 200.
+        close  fewer than 2 boxes refused and no LIVE box refused -> one "FLEET CREDENTIAL OK AGAIN" line (the router,
+               info) with the episode's span and peak, naming any single paper box still refused. An episode still
+               open at the close gets one "watch over for the day" line at the first run after it, and is not carried.
+      Only symbols, status codes, ET stamps and counts are printed, logged, saved or sent: never a log line, a
+      credential or an account number. Each run logs one counts line to cred-watch-<day>.log. No new unit, timer or
+      knob: it works at the land. Run alone: control_watch.py cred-watch [--day D] [--no-post].
 v1.1  2026-12-24  dtp r620 / BLIND.3 (REC-20261223-9) — ROUTER-WATCH NO LONGER FAILS ON A BLIND EPISODE ITS BOX HAS
       LEFT. 12-23 it failed 94 times from 12:58 to 16:04 ET on 11 BOT IS BLIND alerts the router took and never closed,
       though every box ticked again after its 12:53 restart (alert_router v0.5.6 now closes them itself). undelivered()
@@ -51,7 +75,7 @@ v1.0  2026-12-03  dtp r596 / WATCH.1 — CONTROL'S MUST-NOT-MISS CHECKS RUN ON S
       Failure isolation: each step is its own unit and process; a step that raises logs one line and exits 2 without
       touching the others; nothing here writes to a box, the broker or the router's state (posts go through the
       router's outbox like every other sender).
-Run:  python3 tools/control_watch.py live-check|router-watch|stall|heartbeat [--day YYYY-MM-DD] [--no-post]
+Run:  python3 tools/control_watch.py live-check|router-watch|cred-watch|stall|heartbeat [--day YYYY-MM-DD] [--no-post]
 """
 import json
 import os
@@ -69,7 +93,7 @@ for _p in (ROOT, HERE):
 
 import ettime  # noqa: E402
 
-__version__ = "1.0"
+__version__ = "1.2"
 
 STATE_DIR = os.environ.get("DTP_CONTROL_WATCH_DIR", os.path.join(ROOT, "var", "control_watch"))
 PLANNED_TSV = os.environ.get("DTP_PLANNED_TSV", os.path.expanduser("~/reviews/schedule/planned.tsv"))
@@ -443,6 +467,174 @@ def cmd_router_watch(day, now=None, no_post=False, trading_fn=None, half_fn=None
     return 1 if probs else 0
 
 
+# ── cred-watch (v1.2 CRED.1: rides the router-watch timer, 09:15 ET to the close) ───────────────────────────────────
+CRED_FROM = dtime(9, 15)            # the scheduled fleet wake
+CRED_FLEET_MIN = 2                  # running boxes refused on one check -> the fleet page
+CRED_LIVE_RUNS = 2                  # checks in a row one LIVE box must be refused -> the live page
+CRED_SSH_TIMEOUT_S = 30             # the fan-out budget inside the router-watch unit's 60 s
+REFUSED_CODES = (400, 401)
+CRED_FIX = ("likely fix: devtools menu 65 (Rotate fleet tokens/secrets - rotate the client secret and grant), "
+            "then 63 to verify")
+CRED_KEYS = ("state", "mode", "started", "n", "last_status", "last_at", "last_ok_at", "refused")
+# Runs on each box after verify_creds_remote.botlog_token_state's own source: read-only, one tagged JSON line of
+# stamps, codes and counts. Never a log line, an environment block or a credential.
+BOX_CRED = r'''
+H = os.path.expanduser("~/options-trader")
+try:
+    bot = subprocess.run(["systemctl", "is-active", "optionsbot"], capture_output=True, text=True,
+                         timeout=10).stdout.strip()
+except Exception as e:
+    bot = "ERR %s" % type(e).__name__
+b = botlog_token_state([os.path.join(H, "bot.log.1"), os.path.join(H, "bot.log")])
+print("CRED_STATUS " + json.dumps({"bot": bot, "tok": {k: b.get(k) for k in KEYS}}))
+'''
+
+
+def cred_script():
+    """The box script: r627's botlog_token_state (its source and its two regexes) + BOX_CRED."""
+    import inspect
+    import verify_creds_remote as V
+    return ("import json, os, subprocess\nimport re as _re\n_START = _re.compile(%r)\n_TOKEN = _re.compile(%r)\n"
+            "KEYS = %r\n" % (V._START.pattern, V._TOKEN.pattern, CRED_KEYS)
+            + inspect.getsource(V.botlog_token_state) + BOX_CRED)
+
+
+def _et_stamp(stamp):
+    import verify_creds_remote as V
+    return V._et(stamp)
+
+
+def cred_read(fleet_fn=None, map_fn=None, timeout=CRED_SSH_TIMEOUT_S):
+    """-> [{sym, cls, mode, code, at}] for every box in the fleet; cls refused | ok | unproven | down."""
+    import morning_check
+    recs, res = morning_check.fan_out(morning_check._ship(cred_script()), fleet_fn, map_fn, timeout=timeout)
+    rows = []
+    for sym, st in recs:
+        r = {"sym": sym, "cls": "down", "mode": None, "code": None, "at": None}
+        if st == "running":
+            rc, out, _err = res.get(sym, (255, "", "no answer"))
+            w = morning_check._tagged(out, "CRED_STATUS")
+            tok = (w or {}).get("tok") if isinstance(w, dict) else None
+            if not isinstance(tok, dict):
+                r["cls"] = "unproven"
+            elif w.get("bot") != "active":
+                r["cls"] = "down"
+            else:
+                code = tok.get("last_status")
+                r.update(mode=tok.get("mode"), code=code, at=tok.get("last_at"))
+                if tok.get("state") != "started":
+                    r["cls"] = "unproven"
+                elif code in REFUSED_CODES:
+                    r["cls"] = "refused"
+                elif code == 200:
+                    r["cls"] = "ok"
+                else:
+                    r["cls"] = "unproven"
+        rows.append(r)
+    return rows
+
+
+def _cred_list(rows, syms, modes):
+    out = []
+    for r in rows:
+        if r["sym"] in syms:
+            m = r.get("mode") or modes.get(r["sym"]) or "?"
+            if r["cls"] == "refused":
+                out.append("%s[%s] %s at %s" % (r["sym"], m, r["code"], _et_stamp(r["at"])))
+            else:
+                out.append("%s[%s] still refused (now unproven)" % (r["sym"], m))
+    return ", ".join(out)
+
+
+def cred_evaluate(st, rows, now):
+    """Pure: (state, rows, now) -> (state, [(kind, text)] to push, log line). One page per episode; a close line."""
+    hm = now.strftime("%H:%M")
+    running = [r for r in rows if r["cls"] != "down"]
+    modes = dict(st.get("modes") or {})
+    for r in rows:
+        if r.get("mode"):
+            modes[r["sym"]] = r["mode"]
+    refused = {r["sym"] for r in rows if r["cls"] == "refused"}
+    unproven = {r["sym"] for r in rows if r["cls"] == "unproven"}
+    n_ok = sum(1 for r in rows if r["cls"] == "ok")
+    live_now = {s for s in refused if modes.get(s) == "LIVE"}
+    live_prev = set(st.get("live_prev") or [])
+    counts = "%d running: %d at 200, %d refused, %d unproven" % (len(running), n_ok, len(refused), len(unproven))
+    out = []
+    if not st.get("open"):
+        live_hit = sorted(live_now & live_prev)
+        if len(refused) >= CRED_FLEET_MIN or live_hit:
+            if len(refused) >= CRED_FLEET_MIN:
+                head = "🔴 FLEET CREDENTIAL REFUSED: %d of %d running boxes' latest oauth/token is 400/401" % (
+                    len(refused), len(running))
+            else:
+                head = ("🔴 LIVE BOX CREDENTIAL REFUSED: %s refused at oauth/token on %d checks in a row"
+                        % (" ".join(live_hit), CRED_LIVE_RUNS))
+            text = "%s - %s (%s, %s ET). The broker is refusing the bots' TastyTrade credential (client secret or " \
+                   "refresh grant); %s." % (head, _cred_list(rows, refused, modes), counts, hm, CRED_FIX)
+            out.append(("critical", text))
+            st.update(open=True, opened=hm, peak=len(refused), eff=sorted(refused))
+            line = "cred: PAGED - " + counts
+        else:
+            st["eff"] = sorted(refused)
+            line = "cred: " + counts + ((" (watching: %s)" % _cred_list(rows, refused, modes)) if refused else "")
+    else:
+        eff = refused | (unproven & set(st.get("eff") or []))
+        live_eff = {s for s in eff if modes.get(s) == "LIVE"}
+        st["peak"] = max(int(st.get("peak") or 0), len(eff))
+        if len(eff) < CRED_FLEET_MIN and not live_eff:
+            left = (" Still refused: %s (one paper box - check it with menu 63)." % _cred_list(rows, eff, modes)) \
+                if eff else ""
+            text = ("✅ FLEET CREDENTIAL OK AGAIN: %s (%s ET); the episode ran %s-%s ET, peak %d box(es) refused."
+                    "%s" % (counts, hm, st.get("opened"), hm, st["peak"], left))
+            out.append(("info", text))
+            st.update(open=False, opened=None, peak=0)
+            line = "cred: CLOSED - " + counts
+        else:
+            line = "cred: episode open since %s ET, %d held refused - %s" % (st.get("opened"), len(eff), counts)
+        st["eff"] = sorted(eff)
+    st["live_prev"] = sorted(live_now)
+    st["modes"] = modes
+    return st, out, line
+
+
+def cmd_cred_watch(day, now=None, no_post=False, trading_fn=None, half_fn=None, deliver_fn=None,
+                   fleet_fn=None, map_fn=None):
+    now = now or now_et()
+    d = datetime.strptime(day, "%Y-%m-%d").date()
+    sess = session(d, trading_fn, half_fn)
+    if sess is None:
+        return 0
+    st = load_state("cred-watch.json")
+    if st.get("day") != day:
+        if st.get("open"):
+            log("cred-watch", day, "cred: %s's episode was still open at its close - not carried" % st.get("day"))
+        st = {"day": day, "open": False, "eff": [], "live_prev": [], "modes": {}}
+    start = datetime.combine(d, CRED_FROM, ettime.ET)
+    if now < start:
+        return 0
+    if now > sess[1]:
+        if st.get("open"):
+            text = ("⚠️ FLEET CREDENTIAL watch over for the day with the episode still open (since %s ET, "
+                    "%d box(es) held refused at the last check); %s." % (st.get("opened"), len(st.get("eff") or []),
+                                                                         CRED_FIX))
+            log("cred-watch", day, text)
+            if not no_post:
+                push("info", text, deliver_fn)
+            st.update(open=False, opened=None, peak=0)
+            save_state("cred-watch.json", st)
+        return 0
+    rows = cred_read(fleet_fn, map_fn)
+    st, pushes, line = cred_evaluate(st, rows, now)
+    log("cred-watch", day, line)
+    for kind, text in pushes:
+        log("cred-watch", day, text)
+        if not no_post:
+            push(kind, text, deliver_fn)
+    save_state("cred-watch.json", st)
+    return 0
+
+
 # ── stall (hourly) ──────────────────────────────────────────────────────────────────────────────────────────────────
 def lock_holders(path, proc_locks="/proc/locks"):
     """-> [pid] holding a flock on path (matched by device + inode in /proc/locks)."""
@@ -667,10 +859,19 @@ def cmd_heartbeat(day, now=None, trading_fn=None, half_fn=None, router_dir=None,
     return 0
 
 
+def run_cred_watch(day, no_post=False):
+    """v1.2 CRED.1: the cred step in its own try - a failure is one log line and rc 2, never the router's verdict."""
+    try:
+        return cmd_cred_watch(day, no_post=no_post)
+    except Exception as exc:                                                # noqa: BLE001
+        log("cred-watch", day, "cred-watch: the step itself failed: %s" % type(exc).__name__)
+        return 2
+
+
 # ── main ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] not in ("live-check", "router-watch", "stall", "heartbeat"):
+    if not argv or argv[0] not in ("live-check", "router-watch", "cred-watch", "stall", "heartbeat"):
         print(__doc__.strip().splitlines()[-1])
         return 2
     step = argv[0]
@@ -680,7 +881,14 @@ def main(argv=None):
         if step == "live-check":
             return cmd_live_check(day, no_post=no_post)
         if step == "router-watch":
-            return cmd_router_watch(day, no_post=no_post)
+            try:
+                rc = cmd_router_watch(day, no_post=no_post)
+            except Exception as exc:                                        # noqa: BLE001
+                log(step, day, "%s: the step itself failed: %s" % (step, type(exc).__name__))
+                rc = 2
+            return max(rc, run_cred_watch(day, no_post))       # v1.2 CRED.1: after the router's verdict is saved
+        if step == "cred-watch":
+            return run_cred_watch(day, no_post)
         if step == "stall":
             return cmd_stall(day, no_post=no_post)
         return cmd_heartbeat(day)
