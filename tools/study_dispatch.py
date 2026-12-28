@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/study_dispatch.py  v1.12
+day_trader_pro/tools/study_dispatch.py  v1.13
+v1.13 2026-12-28  dtp r637 / SD.8 — A COUNT-ONLY SHORT IS EXTENDED, NOT RE-DISPATCHED EVERY NIGHT. A forward blind read
+      that is SHORT on the pass bar's minimum count alone scores nothing: WS.41 (run sd20261227T0716) came back SHORT,
+      n 11 of the 15 its bar needs, "sessions_scored": [], ev and ci null, and the fifteen sessions it counted in
+      "sessions_read_for_count". validate_blind refused it "INVALID (sessions_scored is empty)", so blind_close ->
+      reseal_forward never ran, the item stayed due on the same span and would wake a box every night for nothing.
+      Now validate_blind accepts an empty "sessions_scored" ONLY for a SHORT that (count_only_short) lists its read
+      days in "sessions_read_for_count" (non-empty, every day inside the sealed span), carries "short_of", and scored
+      nothing (ev null, ci null or all null); it then takes the normal blind_close -> reseal_forward path (the fixed
+      BLIND_EXTEND = 10 sessions, cumulative, inside seal_span.MAX_SESSIONS = 30). Any other empty "sessions_scored"
+      (a PASS or FAIL, a SHORT with no read days, a read day outside the span, an EV or CI given, no "short_of") is
+      INVALID as before. The blind brief says a count-only SHORT leaves "sessions_scored" empty, lists its read days
+      in "sessions_read_for_count" and sets ev and ci to null. No knob. Gate tests/check_forward_reads.py v1.1
+      FR10-FR12; check_study_dispatch unchanged and green.
 v1.12 2026-12-27  dtp r631 / SD.7 (Saturday brief 2026-12-26 R4 (a) and (b); REC-20261124-1/-2, REC-20261208-3,
       REC-20261209-1) — EVERY DUE FORWARD READ CAN BE SEEN AND RUN, AND AN AGENT THAT ENDS ITS TURN EARLY IS RESUMED.
       (1) THE SPAN. The forward blind read ran only an item whose queue text carried "- Sealed span: FORWARD a..b"
@@ -1069,7 +1082,9 @@ DO EXACTLY THIS:
 - Use the item's pass bar and positive control exactly as SEAL.txt writes them. No new arm, no tuning, no threshold
   change, no re-design, no FROZEN.json. A crash fix (never a rule change) is appended to AMENDMENTS.txt.
 - If the pass bar names a minimum count (n, trades, exits, refusals, skips) and the sealed sessions hold fewer, the
-  verdict is "SHORT" (say which count and how many in "short_of"); control extends the seal, never you.
+  verdict is "SHORT" (say which count and how many in "short_of"); control extends the seal, never you. A SHORT on
+  the count alone scores nothing: "sessions_scored": [], "ev": null, "ci": null, and the sessions you read to count
+  listed in "sessions_read_for_count" (only days inside {start}..{end}); without them it is INVALID.
 
 RULES (the operator's; not negotiable):
 - READ ONLY outside your directory. No git, no systemctl, no sudo, no config or service changes, no edits to any
@@ -1084,6 +1099,7 @@ WRITE in {work}: README.md (short: what was scored, data, caveats), AMENDMENTS.t
 RESULT.json:
   {{"id": "{item_id}", "n": <sealed n>, "ev": <sealed EV of the bar's metric>, "ci": [lo, hi],
    "sessions_scored": ["YYYY-MM-DD", ...] (only days inside {start}..{end}), "fees_per_trade": <beside EV>,
+   "sessions_read_for_count": ["YYYY-MM-DD", ...] (a count-only SHORT only: the days counted, inside the span),
    "verdict": "PASS"|"FAIL"|"SHORT"|"INCOMPLETE", "outcome": "TUNE"|"TRIM"|"KEEP"|"NONE",
    "short_of": "<the minimum count and what the sealed sessions held, or empty>",
    "positive_control": <what it reproduced>, "one_line": "<one plain sentence>",
@@ -1150,9 +1166,30 @@ def build_blind_kit(item, folder, run_id, bucket, minutes, kit_dir, studies=None
     return tgz
 
 
+def count_only_short(res, allowed):
+    """v1.13: -> None when RESULT is a count-only SHORT (verdict SHORT, nothing scored: "sessions_scored" empty, ev
+    null, ci null or all null; "short_of" present; "sessions_read_for_count" a non-empty list of days all inside the
+    sealed span `allowed`), else the reason it is not one."""
+    if str(res.get("verdict", "")).upper() != "SHORT":
+        return "sessions_scored is empty"
+    rd = res.get("sessions_read_for_count")
+    if not isinstance(rd, list) or not rd:
+        return "sessions_scored is empty and a SHORT lists no sessions_read_for_count"
+    outside = sorted(str(x) for x in rd if str(x) not in allowed)
+    if outside:
+        return f"sessions_read_for_count holds days outside the sealed span: {outside[:5]}"
+    ci = res.get("ci")
+    if res.get("ev") is not None or not (ci is None or (isinstance(ci, list) and all(x is None for x in ci))):
+        return "sessions_scored is empty but an EV or CI was given (a count-only SHORT scores nothing)"
+    if not res.get("short_of"):
+        return "sessions_scored is empty and the SHORT names no short_of"
+    return None
+
+
 def validate_blind(dest, seal_sha, frozen_sha, span, proof=None):
     """-> (ok, reason, result). v1.11: the shipped SEAL and FROZEN came back unchanged, RESULT was first seen on control
-    after the span's close and the launch, the verdict is PASS / FAIL / SHORT and only sealed sessions were scored."""
+    after the span's close and the launch, the verdict is PASS / FAIL / SHORT and only sealed sessions were scored.
+    v1.13: an empty "sessions_scored" is accepted only for a count-only SHORT (count_only_short)."""
     proof = proof or {}
     rp = os.path.join(dest, "RESULT.json")
     if not os.path.exists(rp):
@@ -1176,8 +1213,12 @@ def validate_blind(dest, seal_sha, frozen_sha, span, proof=None):
     ss = _seal_span_mod()
     allowed = set(ss.sessions_between(span["start"], span["end"]))
     got = res.get("sessions_scored")
-    if not isinstance(got, list) or not got:
+    if not isinstance(got, list):
         return False, "sessions_scored is empty", res
+    if not got:
+        why = count_only_short(res, allowed)
+        if why:
+            return False, why, res
     outside = sorted(str(x) for x in got if str(x) not in allowed)
     if outside:
         return False, f"scored days outside the sealed span {span['start']}..{span['end']}: {outside[:5]}", res

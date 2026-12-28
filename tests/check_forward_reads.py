@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_forward_reads.py  v1.0
+day_trader_pro/tests/check_forward_reads.py  v1.1
+v1.1  2026-12-28  dtp r637 / SD.8 (study_dispatch v1.13). A count-only SHORT (WS.41, run sd20261227T0716: n 11 of 15,
+      "sessions_scored": [], the counted days in "sessions_read_for_count") was refused "INVALID (sessions_scored is
+      empty)" and would be re-dispatched every night on the same span. NEW FR10-FR12; FR1-FR9 unchanged.
 v1.0  2026-12-27  dtp r631 / SD.7 (Saturday brief 2026-12-26 R4 (a) and (b)). study_dispatch v1.12: every due forward
       read can be seen and run (a worded sealed span is read from the item's own words; a design run's frozen folder
       takes its forward seal on proof the finalist was frozen blind; the frozen folder is the one whose seal spans the
@@ -33,6 +36,18 @@ with a fake claude, a fake python and every box path pointed into the scratch fo
        RESULT.json on the first turn is never resumed; status.txt still ends with one exit= line
   FR9  both briefs carry the foreground rule; RESUME_PROMPT holds no double quote or dollar sign; RUNNER_RESUMES is a
        constant (2), never read from the environment
+  FR10 validate_blind: the WS.41 RESULT.json (SHORT, n 11, "sessions_scored": [], ev null, ci [null, null], fifteen
+       days in "sessions_read_for_count", "short_of") is accepted, and so is ci null; an empty "sessions_scored" is
+       still INVALID for a PASS, a FAIL, a SHORT with no or an empty "sessions_read_for_count", a read day outside
+       the sealed span, an EV given, a CI given and a SHORT with no "short_of"
+  FR11 the real finish path (no box: ssh fails, the result already in the read's folder): the WS.41 count-only SHORT
+       on 2026-11-30..2026-12-18 goes blind_close -> reseal_forward: the queue's ONE "- Sealed span:" line and Status
+       move to the sealed span + BLIND_EXTEND (10) sessions, the frozen folder's SEAL pair pins the new span and the
+       same FROZEN_SHA256, the old pair is kept, state FORWARD, nothing in NOT MEASURED, the next night's precheck
+       passes on the new span and the item is no longer due on the old one; a read day outside the span -> INVALID,
+       queue and folder untouched
+  FR12 the blind brief tells a count-only SHORT to list its read days in "sessions_read_for_count" (inside the span)
+       with ev and ci null, and its RESULT.json template carries the key; BLIND_EXTEND is the constant 10, never read from the environment
 """
 import hashlib
 import io
@@ -146,6 +161,30 @@ def dispatcher(q, studies, t, update_queue=True):
 WS41_DAYS = ("Design: every PARK trade 10-26..11-24 (n=64), tuned on. Sealed: every PARK trade from 2026-11-30 (after "
              "WS.6's 11-27 forward date; the 11-27 half day opens nothing), scored once at the first close at or after "
              "12-18 when the sealed set holds at least 15 PARK trades; WS.39's 12-04..12-18 index days were never read.")
+
+
+WS41_READ = ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08",
+             "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17",
+             "2026-12-18"]
+# the WS.41 RESULT.json of run sd20261227T0716 (studies/WS.41_20261227), as the box wrote it, abridged texts
+WS41_RESULT = {"id": "WS.41", "n": 11, "ev": None, "ci": [None, None], "sessions_scored": [],
+               "sessions_read_for_count": WS41_READ, "fees_per_trade": 4.88, "verdict": "SHORT", "outcome": "NONE",
+               "short_of": "the item needs at least 15 sealed PARK trades (Days: Sealed); 2026-11-30..2026-12-18 "
+                           "holds 11 (index 7, equity 4)",
+               "positive_control": "PASS, reproduced exactly on design days 10-26..11-24",
+               "one_line": "Only 11 PARK trades closed in the sealed span against the 15 the item requires.",
+               "recommendation": "No change for now.", "data_gaps": []}
+
+
+def blind_dest(folder, res, dest=None):
+    """a blind read's folder as finish() leaves it: the shipped SEAL / FROZEN / ack back unchanged, and RESULT.json"""
+    dest = dest or tempfile.mkdtemp(dir=SB)
+    os.makedirs(dest, exist_ok=True)
+    for src, dst in (("SEAL.control.txt", "SEAL.txt"), ("SEAL.control.txt", "SEAL.control.txt"),
+                     ("FROZEN.control.json", "FROZEN.json"), ("FROZEN.ack", "FROZEN.ack")):
+        shutil.copyfile(os.path.join(folder, src), os.path.join(dest, dst))
+    w(os.path.join(dest, "RESULT.json"), json.dumps(res))
+    return dest
 
 
 def main():
@@ -333,13 +372,102 @@ def main():
            and sd.RUNNER_RESUMES == 2 and re.search(r"^RUNNER_RESUMES = 2 +#[^\n]*$", src, re.M) is not None)
     ck("FR9", ok9, "brief rule %s blind %s" % (rule in bh, blind_ok))
 
+    # FR10
+    st10 = studies_dir()
+    f10 = design_folder(st10, "WS.41_20261124", forward_span="2026-11-30..2026-12-18")
+    sp10 = {"start": "2026-11-30", "end": "2026-12-18"}
+    S10 = sd.file_sha(os.path.join(f10, "SEAL.control.txt"))
+    F10 = sd.file_sha(os.path.join(f10, "FROZEN.control.json"))
+    pr10 = {"result_at": "2026-12-27T07:23:25-05:00", "launched_at": "2026-12-27T07:16:37-05:00"}
+    got10 = {}
+    for name, edit in (("ws41", {}), ("ci_null", {"ci": None}),
+                       ("pass", {"verdict": "PASS"}), ("fail", {"verdict": "FAIL"}),
+                       ("no_read", "drop:sessions_read_for_count"), ("empty_read", {"sessions_read_for_count": []}),
+                       ("outside", {"sessions_read_for_count": WS41_READ + ["2026-12-21"]}),
+                       ("ev", {"ev": 3.5}), ("ci", {"ci": [-1.0, 2.0]}), ("no_short_of", {"short_of": ""})):
+        r = dict(WS41_RESULT)
+        if isinstance(edit, str):
+            r.pop(edit.split(":", 1)[1])
+        else:
+            r.update(edit)
+        got10[name] = sd.validate_blind(blind_dest(f10, r), S10, F10, sp10, pr10)[:2]
+    bad = [k for k in got10 if k not in ("ws41", "ci_null")]
+    ok10 = (got10["ws41"] == (True, "ok") and got10["ci_null"] == (True, "ok")
+            and all(got10[k][0] is False for k in bad)
+            and "outside the sealed span" in got10["outside"][1] and "short_of" in got10["no_short_of"][1]
+            and all("sessions_scored is empty" in got10[k][1] for k in ("pass", "fail", "no_read", "empty_read")))
+    ck("FR10", ok10, "%r" % got10)
+
+    # FR11
+    T11 = datetime(2026, 12, 27, 7, 23, 30, tzinfo=ET)
+    ext = sd._seal_span_mod().extend_forward("2026-11-30", "2026-12-18", 10, sd._seal_span_mod().MAX_SESSIONS)
+    r11 = {}
+    for case, res in (("short", dict(WS41_RESULT)),
+                      ("outside", dict(WS41_RESULT, sessions_read_for_count=WS41_READ + ["2026-12-21"]))):
+        st11 = studies_dir()
+        f11 = design_folder(st11, "WS.41_20261124", forward_span="2026-11-30..2026-12-18")
+        q11 = os.path.join(SB, f"q11_{case}.md")
+        w(q11, queue(item_block("WS.41", "FORWARD to 2026-12-18 — x", WS41_DAYS, f"{st11}/WS.41_20261124",
+                                extra="- Sealed span: FORWARD 2026-11-30..2026-12-18 (adopted)\n")))
+        d11, ops11 = dispatcher(q11, st11, T11)
+        ops11.ssh = lambda ip, cmd, timeout=120: ((1, "", "no box in the gate") if "tar czf" in cmd
+                                                  else (0, "CLEAN_DONE\n", ""))
+        due11 = d11.blind_items(sd.parse_queue(open(q11).read()))
+        if len(due11) != 1:
+            r11[case] = {"due": [x["id"] for x in due11], "status": d11.state["items"]}
+            continue
+        it11 = due11[0]
+        dest = d11.dest("WS.41")
+        blind_dest(f11, res, dest)
+        before = {k: v for k, v in snap(st11, q11).items() if not k.startswith(dest)}
+        a11 = {"item": it11, "ip": "10.0.0.1", "seal_sha": sd.file_sha(os.path.join(f11, "SEAL.control.txt")),
+               "proof": {"result_at": "2026-12-27T07:23:25-05:00", "launched_at": "2026-12-27T07:16:37-05:00"}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            d11.finish("CVX", a11, False)
+        qt11 = open(q11).read()
+        it_after = next(x for x in sd.parse_queue(qt11) if x["id"] == "WS.41")
+        od11 = []
+        due_old, _wt = sd.due_blind_items(sd.parse_queue(qt11), "2026-12-28", None, overdue=od11)
+        r11[case] = {"status": d11.state["items"]["WS.41"].get("status", ""), "nm": list(d11.state["not_measured"]),
+                     "span": sd.forward_span(it_after["text"]), "nspan": qt11.count("- Sealed span:"),
+                     "st": it_after["status"], "seal": sd.seal_fields(open(os.path.join(f11, "SEAL.control.txt")).read()),
+                     "kept": os.path.exists(os.path.join(f11, "SEAL.control.txt.superseded_20261227")),
+                     "pre": sd.blind_precheck(f11, {"start": ext["start"], "end": ext["end"]})[0] if ext else False,
+                     "due_old": [x["id"] for x in due_old],
+                     "untouched": before == {k: v for k, v in snap(st11, q11).items() if not k.startswith(dest)},
+                     "fsha": sd.file_sha(os.path.join(f11, "FROZEN.control.json"))}
+    s11, o11 = r11.get("short", {}), r11.get("outside", {})
+    ok11 = (ext is not None and len(ext["added"]) == sd.BLIND_EXTEND == 10 and ext["start"] == "2026-11-30"
+            and s11.get("status") == "FORWARD" and not s11.get("nm")
+            and s11.get("span") == (ext["start"], ext["end"]) and s11.get("nspan") == 1
+            and str(s11.get("st", "")).startswith(f"FORWARD to {ext['end']}")
+            and s11.get("seal") == {"frozen_sha": s11.get("fsha"), "span": (ext["start"], ext["end"])}
+            and s11.get("kept") and s11.get("pre") and s11.get("due_old") == []
+            and str(o11.get("status", "")).startswith("INVALID") and "outside the sealed span" in o11.get("status", "")
+            and o11.get("untouched") and o11.get("span") == ("2026-11-30", "2026-12-18"))
+    ck("FR11", ok11, "ext %s; %r" % (ext and f"{ext['start']}..{ext['end']} +{len(ext['added'])}", r11))
+
+    # FR12
+    bb = sd.BLIND_BRIEF
+    src12 = open(sd.__file__).read()
+    ok12 = (re.search(r'^ +"sessions_read_for_count": \["YYYY-MM-DD", \.\.\.\] \(a count-only SHORT only: the days '
+                      r'counted, inside the span\),$', bb, re.M) is not None
+            and re.search(r'the count alone scores nothing:\s+"sessions_scored": \[\], "ev": null, "ci": null, and the '
+                          r'sessions you read to count\s+listed in "sessions_read_for_count"', bb) is not None
+            and re.search(r'"sessions_read_for_count" \(only days inside \{start\}\.\.\{end\}\)', bb) is not None
+            and re.search(r"^BLIND_EXTEND = 10 +#[^\n]*$", src12, re.M) is not None
+            and not re.search(r"environ[^\n]*BLIND_EXTEND|BLIND_EXTEND[^\n]*environ", src12))
+    ck("FR12", ok12, "brief names sessions_read_for_count %s; ev/ci null %s" % (
+        '"sessions_read_for_count"' in bb, '"ev": null' in bb and '"ci": null' in bb))
+
     shutil.rmtree(SB, ignore_errors=True)
     print()
     if FAILS:
         print("RED — %d failed: %s" % (len(FAILS), " ".join(FAILS)))
         return 1
     print("GREEN — every due forward read is seen and run or named (worded spans read, design seals adopted only on "
-          "proof, the span-matching frozen folder), and the runner resumes an agent that ends early (FR1-FR9)")
+          "proof, the span-matching frozen folder), the runner resumes an agent that ends early, and a count-only "
+          "SHORT is extended by 10 sessions instead of re-run every night (FR1-FR12)")
     return 0
 
 
