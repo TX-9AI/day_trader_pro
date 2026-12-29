@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/control_watch.py — v1.2
+day_trader_pro/tools/control_watch.py — v1.3
+v1.3  2026-12-29  dtp r638 / WATCH.2 (REC-20261228-5) — THE HOURLY STALL CHECK NAMES EVERY dtp UNIT THAT IS STILL
+      FAILED, AND NEVER SAYS "no failed dtp unit" WHEN IT DID NOT SEE NONE. 12-25 the daily recap's holiday run failed
+      at 22:00 UTC (the set -u SKIP-branch bug r630 fixed); the 17:43 ET check pushed it once, then every hourly line
+      until its next good run (12-28 22:05 UTC) read "stall check OK: ... no failed dtp unit", because a unit already
+      pushed was dropped from the line, and CONTROL's hourly health read believed it. A read error was also silent: a
+      systemctl that failed left an empty list, which printed the same "no failed dtp unit". Now failed_units() reads
+      BOTH managers (system, and the ubuntu user manager with XDG_RUNTIME_DIR defaulted to /run/user/<uid>; a user unit
+      is named "<unit> (user)") and returns (units, unread): a manager whose systemctl fails or raises is named in
+      unread, never read as none. cmd_stall: the push stays once per failure (a new unit or a new failure stamp), but
+      EVERY run's line names each failed dtp unit with its stamp - a run with nothing new logs "stall check: nothing
+      new, STILL FAILED: <unit> failed (<stamp>, pushed before) ..." - and an unread manager is named on the line
+      ("failed dtp units NOT READ: <manager> (<why>)"); "no failed dtp unit" is written only when both managers were
+      read and none is failed. rc is unchanged (1 only when something new was pushed). No unit, timer or knob change.
 v1.2  2026-12-27  dtp r628 / CRED.1 — A FLEET CREDENTIAL THE BROKER REFUSES PAGES IN MINUTES, NOT NEVER. 2026-12-23 the
       broker reset the OAuth app's client secret: from 11:10 ET every box's bot logged POST /oauth/token 400 invalid_grant
       until the 12:53 rotation, and nothing paged for 1 h 45 min (the paper boxes log only; OTV5 ALRT.3 pages one LIVE
@@ -58,7 +71,8 @@ v1.0  2026-12-03  dtp r596 / WATCH.1 — CONTROL'S MUST-NOT-MISS CHECKS RUN ON S
                     clears (through the router).
         stall       (hourly at :43)  a holder of /tmp/claude-heavy.lock or /tmp/claude-fleet.lock (read from
                     /proc/locks) older than its limit and holding on two checks in a row; a dtp-* unit in the failed
-                    state (once per failure); a planned.tsv row of today past its end by PLANNED_GRACE_MIN that is not
+                    state, system or user manager (pushed once per failure, named on every run's line while it stays
+                    failed, v1.3); a planned.tsv row of today past its end by PLANNED_GRACE_MIN that is not
                     marked DONE / CANCELLED / MOVED / SKIPPED. Anything new -> one info push; nothing -> a log line.
         heartbeat   (every 5 min, 09:30 ET to the close, trading days; half days end 13:00)  the OUTSIDE watchdog's
                     ping: ONE HTTPS GET (HEARTBEAT_TIMEOUT_S 5 s) to the Healthchecks.io URL in SSM SecureString
@@ -93,7 +107,7 @@ for _p in (ROOT, HERE):
 
 import ettime  # noqa: E402
 
-__version__ = "1.2"
+__version__ = "1.3"
 
 STATE_DIR = os.environ.get("DTP_CONTROL_WATCH_DIR", os.path.join(ROOT, "var", "control_watch"))
 PLANNED_TSV = os.environ.get("DTP_PLANNED_TSV", os.path.expanduser("~/reviews/schedule/planned.tsv"))
@@ -682,19 +696,45 @@ def proc_cmd(pid):
         return "?"
 
 
+def _systemctl_run(argv):
+    """stdout of one systemctl call; raises on a non-zero rc (a manager that cannot be read is never "none failed")."""
+    env = dict(os.environ)
+    if "--user" in argv and not env.get("XDG_RUNTIME_DIR"):
+        env["XDG_RUNTIME_DIR"] = "/run/user/%d" % os.getuid()
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=20, env=env)
+    if p.returncode != 0:
+        last = ((p.stderr or "").strip().splitlines() or [""])[-1]
+        raise RuntimeError("rc %d %s" % (p.returncode, scrub(last)[:80]))
+    return p.stdout
+
+
+FAILED_MANAGERS = (("system", []), ("user", ["--user"]))
+
+
 def failed_units(run=None):
-    """-> {unit: state-change stamp} for dtp-* units in the failed state."""
-    run = run or (lambda a: subprocess.run(a, capture_output=True, text=True, timeout=20).stdout)
-    out = {}
-    try:
-        for ln in run(["systemctl", "list-units", "dtp-*", "--state=failed", "--plain", "--no-legend",
-                       "--no-pager"]).splitlines():
-            u = ln.split()[0] if ln.split() else ""
-            if u.startswith("dtp-"):
-                out[u] = run(["systemctl", "show", "-p", "StateChangeTimestamp", "--value", u]).strip()
-    except Exception:                                                       # noqa: BLE001
-        pass
-    return out
+    """-> ({unit: state-change stamp}, [unread manager notes]) for dtp-* units in the failed state, in the system AND
+    the user manager (a user unit is keyed "<unit> (user)"). A manager whose read fails is named in the second item,
+    never taken as "none failed" (v1.3 WATCH.2)."""
+    run = run or _systemctl_run
+    out, unread = {}, []
+    for name, flag in FAILED_MANAGERS:
+        try:
+            lines = run(["systemctl"] + flag + ["list-units", "dtp-*", "--all", "--state=failed", "--plain",
+                                                "--no-legend", "--no-pager"]).splitlines()
+        except Exception as exc:                                            # noqa: BLE001
+            unread.append("%s manager (%s)" % (name, scrub(str(exc))[:80] or type(exc).__name__))
+            continue
+        for ln in lines:
+            f = ln.split()
+            u = f[0] if f and f[0] not in ("●", "*") else (f[1] if len(f) > 1 else "")
+            if not u.startswith("dtp-"):
+                continue
+            try:
+                stamp = run(["systemctl"] + flag + ["show", "-p", "StateChangeTimestamp", "--value", u]).strip()
+            except Exception:                                               # noqa: BLE001
+                stamp = ""
+            out[u if not flag else "%s (user)" % u] = stamp
+    return out, unread
 
 
 def planned_overruns(day, now, path=None, grace_min=PLANNED_GRACE_MIN):
@@ -736,11 +776,21 @@ def cmd_stall(day, now=None, no_post=False, deliver_fn=None, locks=LOCK_LIMITS, 
                 new.append("%s held %.1f h by pid %d (%s), limit %.1f h"
                            % (os.path.basename(path), age / 3600, pid, proc_cmd(pid), limit / 3600))
                 holders[key] = "pushed"
-    units = (units_fn or failed_units)()
+    got = (units_fn or failed_units)()
+    units, unread = (got if isinstance(got, tuple) else (got, []))
+    units = dict(units or {})
     seen_units = st.get("units") or {}
+    still = []
     for u, stamp in sorted(units.items()):
         if seen_units.get(u) != stamp:
             new.append("%s failed (%s)" % (u, stamp or "?"))
+        else:
+            still.append("%s failed (%s, pushed before)" % (u, stamp or "?"))
+    tail = []
+    if still:
+        tail.append("STILL FAILED: " + ", ".join(still))
+    if unread:
+        tail.append("failed dtp units NOT READ: " + ", ".join(unread))
     seen_planned = set(st.get("planned") or [])
     for key, text in planned_overruns(day, now, planned):
         k = "%s %s %s" % (day, key, text[:40])
@@ -749,11 +799,15 @@ def cmd_stall(day, now=None, no_post=False, deliver_fn=None, locks=LOCK_LIMITS, 
             seen_planned.add(k)
     save_state("stall.json", {"holders": holders, "units": units, "planned": sorted(seen_planned)[-200:]})
     if new:
-        text = "⏱ CONTROL STALL CHECK: " + " | ".join(new)
+        text = "⏱ CONTROL STALL CHECK: " + " | ".join(new + tail)
         log("stall", day, text)
         if not no_post:
             push("info", text, deliver_fn)
         return 1
+    if tail:
+        log("stall", day, "stall check: nothing new, %s | %d lock holder(s) within limits, no planned overrun"
+            % (" | ".join(tail), len(holders)))
+        return 0
     log("stall", day, "stall check OK: %d lock holder(s) within limits, no failed dtp unit, no planned overrun"
         % len(holders))
     return 0
