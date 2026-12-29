@@ -1,6 +1,27 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/study_dispatch.py  v1.13
+day_trader_pro/tools/study_dispatch.py  v1.14
+v1.14 2026-12-29  dtp r639 / SD.9 (REC-20261228-8) — A PRE-REGISTERED AMENDMENT FROZEN BESIDE A SEALED STUDY SHIPS
+      WITH ITS FORWARD BLIND READ, VERIFIED, AND THE RESULT SAYS WHICH ONE WAS APPLIED. WS.38's positive control
+      compares fill time with plan fire time, which voids valid trades since live cash (11 of the 13 sealed dropped
+      trades, 2.0-18.0 s fire-to-fill); AMENDMENT_A1.md (+ AMENDMENT_A1.sha256, code design_a1.py with its sha256 in
+      the text) was frozen 2026-12-28 23:02 UTC beside the frozen files, before the read due at the 2027-01-06 close.
+      The blind kit shipped only the folder's .py and README.md, and the brief said to use the pass bar and positive
+      control exactly as SEAL.txt writes them, so the read would have run the voiding rule. Now (blind_amendments)
+      every top-level AMENDMENT_*.md in the frozen folder must have its AMENDMENT_*.sha256 (the sha256sum line; a
+      name in it must be the .md), the .md must hash to it, an orphan .sha256 is refused, and every code file the
+      amendment names as `file`, sha256 `hex` must sit in the folder and hash to it; anything else REFUSES the read
+      (blind_items: the existing critical "A SEALED FILE CHANGED" push, nothing run, queue untouched; build_blind_kit
+      re-checks at launch and raises). build_blind_kit ships each amendment, its .sha256 and its named code into
+      ctx/studies/<folder>/ read-only, outside the ctx size caps, and records the shipped names in the item's blind
+      record. BLIND_BRIEF: pre-registered amendments in ../ctx/studies/<folder>/AMENDMENT_*.md frozen before this
+      read take precedence over SEAL.txt where they say so; the agent checks the sha256 of the code an amendment
+      names before running it (a mismatch is INCOMPLETE, never a run of other code) and lists what it applied in
+      RESULT.json "amendments_applied". validate_blind: with amendments shipped, "amendments_applied" must be a list
+      naming only shipped amendments (missing or unknown -> INVALID); with none shipped it must be absent or empty;
+      the accepted RESULT records "amendments_shipped" and "amendments_applied", and blind_close logs them. No
+      knob. Gate NEW tests/check_amendments.py AM1-AM9; check_forward_reads and check_study_dispatch unchanged and
+      green.
 v1.13 2026-12-28  dtp r637 / SD.8 — A COUNT-ONLY SHORT IS EXTENDED, NOT RE-DISPATCHED EVERY NIGHT. A forward blind read
       that is SHORT on the pass bar's minimum count alone scores nothing: WS.41 (run sd20261227T0716) came back SHORT,
       n 11 of the 15 its bar needs, "sessions_scored": [], ev and ci null, and the fifteen sessions it counted in
@@ -281,6 +302,8 @@ RUNNER_RESUMES = 2                        # v1.12: an agent that ends its turn w
 SESSION_OPEN = (9, 30)                    # v1.12: a sealed session opens at 09:30 ET (the frozen ack must come before)
 BLIND_VERDICTS = ("PASS", "FAIL", "SHORT")
 BLIND_RESULT_KEYS = ("n", "ev", "ci", "verdict", "outcome", "sessions_scored")
+AMENDMENT_RX = re.compile(r"^AMENDMENT_[A-Za-z0-9_.-]+\.md$")        # v1.14: a pre-registered amendment beside a frozen study
+AMENDMENT_CODE_RX = re.compile(r"`([A-Za-z0-9_.-]+\.(?:py|sh))`\s*,?\s*sha256\s*`?([0-9a-f]{64})`?")
 SPAN_CLOSE = (16, 0)                      # a sealed session is closed at 16:00 ET (half days are no sessions)
 # v1.8: the names a `- Setup:` line may carry, exactly as written -> the strategy they mean. `fleet` = no one setup.
 SETUP_NAMES = {"PARK": "PARK", "Runaway": "RunawayContinuation", "RunawayContinuation": "RunawayContinuation",
@@ -1067,6 +1090,65 @@ def classify_due(item, studies=None):
     return ("ready", folder, info) if good else ("refused", folder, why)
 
 
+def blind_amendments(folder):
+    """v1.14: -> (ok, why, [{name, sha, sha_file, code: [(file, sha)]}]) for the frozen folder's top-level
+    AMENDMENT_*.md. Each needs AMENDMENT_*.sha256 (the sha256sum line; a file name in it must be the .md) and must
+    hash to it; an orphan .sha256 is refused; every code file the amendment names as `file`, sha256 `hex` must be in
+    the folder and hash to it. Any failure -> (False, why, [])."""
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError as e:
+        return False, f"cannot list {folder} ({e})", []
+    out = []
+    for n in names:
+        if n.startswith("AMENDMENT_") and n.endswith(".sha256") and n[:-len(".sha256")] + ".md" not in names:
+            return False, f"{n} has no {n[:-len('.sha256')]}.md beside it", []
+    for n in names:
+        if not AMENDMENT_RX.match(n) or not os.path.isfile(os.path.join(folder, n)):
+            continue
+        shf = n[:-len(".md")] + ".sha256"
+        if shf not in names:
+            return False, f"amendment {n} has no {shf} (it cannot be verified)", []
+        parts = open(os.path.join(folder, shf), encoding="utf-8", errors="replace").read().split()
+        want = parts[0].lower() if parts else ""
+        if not re.fullmatch(r"[0-9a-f]{64}", want):
+            return False, f"{shf} holds no sha256", []
+        if len(parts) > 1 and parts[1].lstrip("*") != n:
+            return False, f"{shf} names {parts[1]}, not {n}", []
+        got = file_sha(os.path.join(folder, n))
+        if got != want:
+            return False, f"amendment {n} sha256 {got[:12]} does not match {shf} ({want[:12]})", []
+        text = open(os.path.join(folder, n), encoding="utf-8", errors="replace").read()
+        code = []
+        for f, csha in AMENDMENT_CODE_RX.findall(text):
+            cp = os.path.join(folder, f)
+            if os.path.basename(f) != f or not os.path.isfile(cp):
+                return False, f"amendment {n} names code {f}, which is not in the frozen folder", []
+            if file_sha(cp) != csha:
+                return False, f"amendment {n} names {f} sha256 {csha[:12]}, the file is {file_sha(cp)[:12]}", []
+            if (f, csha) not in code:
+                code.append((f, csha))
+        out.append({"name": n, "sha": want, "sha_file": shf, "code": code})
+    return True, "ok", out
+
+
+def amendments_note(folder, amendments):
+    """v1.14: the brief's amendment paragraph: the rule always, the shipped list (or none)."""
+    fn = os.path.basename(folder.rstrip("/"))
+    rule = ("PRE-REGISTERED AMENDMENTS: an amendment in ../ctx/studies/" + fn + "/AMENDMENT_*.md that was frozen before "
+            "this read takes precedence over SEAL.txt\n  where it says so (and only there). Before you run the code an "
+            "amendment names, check its sha256 (sha256sum) against the one the\n  amendment gives; if it differs, do not "
+            "run it or anything in its place: write RESULT.json with \"verdict\": \"INCOMPLETE\". List every\n  amendment "
+            "you applied in RESULT.json \"amendments_applied\" (file names; [] when none).")
+    if not amendments:
+        return rule + "\n  Shipped with this read: none."
+    lines = []
+    for a in amendments:
+        code = "; ".join(f"code {f} sha256 {c}" for f, c in a["code"]) or "no code named"
+        lines.append(f"  - ../ctx/studies/{fn}/{a['name']} (sha256 {a['sha']}, as {a['sha_file']}; {code})")
+    return rule + "\n  Shipped with this read, verified on control:\n" + "\n".join(lines)
+
+
 BLIND_BRIEF = """You are a study-only research agent recruited onto one of Vertigo Capital's trading boxes for ONE FORWARD
 BLIND READ (run {run_id}). Nobody is watching and nobody can answer a question. Score, write the files, then stop.
 
@@ -1076,10 +1158,13 @@ receipt of FROZEN.json's hash). Never edit, move, rewrite or re-create any of th
 code is read-only in ../ctx/studies/{folder} (use its blind / replay script where one exists; copy it into {work}
 to run it).{shared}
 
+{amendments}
+
 DO EXACTLY THIS:
 - Score the frozen finalist in FROZEN.json against arm A (the book as traded) on the sealed sessions
   {start}..{end} ONLY ({n_sessions} sessions: {sessions}). No other day: no design day, no past window, no re-score.
-- Use the item's pass bar and positive control exactly as SEAL.txt writes them. No new arm, no tuning, no threshold
+- Use the item's pass bar and positive control exactly as SEAL.txt writes them, except where a pre-registered
+  amendment above says otherwise. No new arm, no tuning, no threshold
   change, no re-design, no FROZEN.json. A crash fix (never a rule change) is appended to AMENDMENTS.txt.
 - If the pass bar names a minimum count (n, trades, exits, refusals, skips) and the sealed sessions hold fewer, the
   verdict is "SHORT" (say which count and how many in "short_of"); control extends the seal, never you. A SHORT on
@@ -1100,6 +1185,7 @@ RESULT.json:
   {{"id": "{item_id}", "n": <sealed n>, "ev": <sealed EV of the bar's metric>, "ci": [lo, hi],
    "sessions_scored": ["YYYY-MM-DD", ...] (only days inside {start}..{end}), "fees_per_trade": <beside EV>,
    "sessions_read_for_count": ["YYYY-MM-DD", ...] (a count-only SHORT only: the days counted, inside the span),
+   "amendments_applied": ["AMENDMENT_....md", ...] (the pre-registered amendments you applied; [] when none),
    "verdict": "PASS"|"FAIL"|"SHORT"|"INCOMPLETE", "outcome": "TUNE"|"TRIM"|"KEEP"|"NONE",
    "short_of": "<the minimum count and what the sealed sessions held, or empty>",
    "positive_control": <what it reproduced>, "one_line": "<one plain sentence>",
@@ -1110,7 +1196,7 @@ THE ITEM'S RECORD (the seal, as shipped):
 """
 
 
-def build_blind_brief(item, folder, run_id, bucket, minutes, work, seal_text, shared=()):
+def build_blind_brief(item, folder, run_id, bucket, minutes, work, seal_text, shared=(), amendments=()):
     ss = _seal_span_mod()
     b = item["blind"]
     sess = ss.sessions_between(b["start"], b["end"])
@@ -1119,13 +1205,18 @@ def build_blind_brief(item, folder, run_id, bucket, minutes, work, seal_text, sh
                               start=b["start"], end=b["end"], n_sessions=len(sess), sessions=", ".join(sess),
                               box_repo=BOX_REPO, box_venv_bin=BOX_VENV_BIN, minutes=minutes, item_id=item["id"],
                               bucket=bucket or "(config.WAREHOUSE_BUCKET)", seal=seal_text,
-                              foreground=FOREGROUND_RULE)
+                              foreground=FOREGROUND_RULE, amendments=amendments_note(folder, amendments))
 
 
 def build_blind_kit(item, folder, run_id, bucket, minutes, kit_dir, studies=None):
     """v1.11: work/ = the frozen folder's SEAL.control.txt (as SEAL.txt), FROZEN.control.json (as FROZEN.json) and
     FROZEN.ack, all read-only; ctx/ = the folder's code + README and the shared tools, read-only. No queue file, no
-    HOW block, no new seal. -> the .tar.gz path."""
+    HOW block, no new seal. v1.14: the folder's pre-registered amendments (blind_amendments, verified: a mismatch
+    raises and nothing is built) ship with their .sha256 and named code into ctx/studies/<folder>/ read-only, outside
+    the size caps; item["blind"]["amendments"] records the shipped names. -> the .tar.gz path."""
+    good, why, amendments = blind_amendments(folder)
+    if not good:
+        raise RuntimeError(f"AMENDMENT REFUSED: {why}")
     studies = studies or STUDIES
     reviews = os.path.dirname(studies)
     work = f"/home/ubuntu/study_{run_id}/{item['id']}/work"
@@ -1158,8 +1249,18 @@ def build_blind_kit(item, folder, run_id, bucket, minutes, kit_dir, studies=None
     for p, _w in shared:
         ship(os.path.join(reviews, p), CTX_EXT)
     ship(folder, (".py", "README.md"))
+    for a in amendments:                               # v1.14: always shipped, never dropped by a size cap
+        for f in [a["name"], a["sha_file"]] + [c for c, _x in a["code"]]:
+            dst = os.path.join(kit_dir, "ctx", os.path.relpath(os.path.join(folder, f), reviews))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if os.path.exists(dst):
+                os.chmod(dst, 0o644)
+            shutil.copyfile(os.path.join(folder, f), dst)
+            os.chmod(dst, 0o444)
+    if isinstance(item.get("blind"), dict):
+        item["blind"]["amendments"] = [a["name"] for a in amendments]
     open(os.path.join(kit_dir, "brief.txt"), "w").write(
-        build_blind_brief(item, folder, run_id, bucket, minutes, work, seal_text, shared))
+        build_blind_brief(item, folder, run_id, bucket, minutes, work, seal_text, shared, amendments))
     tgz = kit_dir.rstrip("/") + ".tar.gz"
     with tarfile.open(tgz, "w:gz") as t:
         t.add(kit_dir, arcname=item["id"])
@@ -1186,10 +1287,12 @@ def count_only_short(res, allowed):
     return None
 
 
-def validate_blind(dest, seal_sha, frozen_sha, span, proof=None):
+def validate_blind(dest, seal_sha, frozen_sha, span, proof=None, amendments=None):
     """-> (ok, reason, result). v1.11: the shipped SEAL and FROZEN came back unchanged, RESULT was first seen on control
     after the span's close and the launch, the verdict is PASS / FAIL / SHORT and only sealed sessions were scored.
-    v1.13: an empty "sessions_scored" is accepted only for a count-only SHORT (count_only_short)."""
+    v1.13: an empty "sessions_scored" is accepted only for a count-only SHORT (count_only_short).
+    v1.14: `amendments` = the names the kit shipped; "amendments_applied" must be a list of shipped names (required when
+    any shipped; absent or [] when none), and the accepted RESULT records amendments_shipped and amendments_applied."""
     proof = proof or {}
     rp = os.path.join(dest, "RESULT.json")
     if not os.path.exists(rp):
@@ -1222,6 +1325,17 @@ def validate_blind(dest, seal_sha, frozen_sha, span, proof=None):
     outside = sorted(str(x) for x in got if str(x) not in allowed)
     if outside:
         return False, f"scored days outside the sealed span {span['start']}..{span['end']}: {outside[:5]}", res
+    shipped = list(amendments or [])
+    applied = res.get("amendments_applied")
+    if applied is None and not shipped:
+        applied = []
+    if not isinstance(applied, list):
+        return False, (f"RESULT.json does not list the amendments it applied (\"amendments_applied\"; shipped: "
+                       f"{shipped})"), res
+    unknown = [str(x) for x in applied if str(x) not in shipped]
+    if unknown:
+        return False, f"amendments_applied names {unknown[:3]}, not shipped with this read (shipped: {shipped})", res
+    res["amendments_shipped"], res["amendments_applied"] = shipped, [str(x) for x in applied]
     r, launched = _t(proof.get("result_at")), _t(proof.get("launched_at"))
     if not r or (launched and r <= launched) or r <= span_close(span["end"]):
         return False, (f"RESULT.json was not first seen on control after the launch and the span's close "
@@ -1446,6 +1560,10 @@ class Dispatcher:
                     kind, info = "refused", f"after the re-seal: {why}"
                 else:
                     kind = "ready"
+            if kind == "ready":                         # v1.14: a pre-registered amendment must verify too
+                agood, awhy, _am = blind_amendments(folder)
+                if not agood:
+                    kind, info = "refused", f"amendment: {awhy}"
             if kind != "ready":
                 why = info
                 st["status"] = f"REFUSED ({why})"
@@ -1486,6 +1604,10 @@ class Dispatcher:
                     "frozen_sha256": b["frozen_sha"], "frozen_folder": b["folder"]})
         verdict = str(res["verdict"]).upper()
         day = f"{self.ops.now():%Y-%m-%d}"
+        if res.get("amendments_shipped") or res.get("amendments_applied"):     # v1.14
+            st["amendments"] = {"shipped": res.get("amendments_shipped", []), "applied": res.get("amendments_applied", [])}
+            self.log(f"{iid}: amendments shipped {res.get('amendments_shipped', [])}, applied "
+                     f"{res.get('amendments_applied', [])}")
         if verdict in ("PASS", "FAIL"):
             st.update({"status": "DONE", "result": res})
             json.dump(res, open(os.path.join(dest, "RESULT.json"), "w"), indent=1)
@@ -1801,6 +1923,7 @@ class Dispatcher:
             self.log(f"{iid}: forward blind read of {b['start']}..{b['end']} (SEAL {b['seal_sha'][:12]}, FROZEN "
                      f"{b['frozen_sha'][:12]}), no new seal")
             tgz = build_blind_kit(item, b["folder"], self.run_id, self.bucket, run_s // 60, kit, self.studies)
+            st["amendments_shipped"] = list(b.get("amendments") or [])       # v1.14
             root = box_root(self.run_id)
             rc, out, err = self.ops.ssh(ip, f"mkdir -p {root} && echo OK", timeout=120)
             if rc != 0:
@@ -1898,7 +2021,8 @@ class Dispatcher:
                     os.remove(seal_keep)
         blind = a["item"].get("blind")
         if blind:                                          # v1.11: the forward blind read's own acceptance
-            ok, why, res = validate_blind(dest, a.get("seal_sha"), blind["frozen_sha"], blind, a.get("proof", {}))
+            ok, why, res = validate_blind(dest, a.get("seal_sha"), blind["frozen_sha"], blind, a.get("proof", {}),
+                                          blind.get("amendments"))
         else:
             ok, why, res = validate(dest, a.get("seal_sha"), a.get("proof", {}))
         st["box_mtimes"] = a.get("mtimes", {})
