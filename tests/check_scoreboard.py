@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_scoreboard.py  v1.5
+day_trader_pro/tests/check_scoreboard.py  v1.6
+v1.6  2026-12-30  dtp r640 / BRIEF.14 (daily_brief v1.15: the paper-only FADE on the SPX chart, beside the totals,
+      and why it did not trade). SB10 wants daily_brief v1.15. Same checks otherwise.
 v1.5  2026-12-27  dtp r634 / SETUPS.1 (daily_brief v1.14: the brief names only the setups that could trade that
       day). SB10 wants daily_brief v1.14. Same checks otherwise.
 v1.4  2026-12-27  dtp r632 / QSTREAM.1 (nightly_review.prompt v1.13: warehouse series streamed in memory). SB9
@@ -324,7 +326,7 @@ def main():
     try:
         src = read(os.path.join(TOOLS, "daily_brief.py"))
         i_sb, i_hl = src.find("st.extend(scoreboard_block(day))"), src.find('if notes.get("headline"):')
-        ok_src = "daily_brief.py  v1.14" in src and 0 < i_sb < i_hl and "def scoreboard_block(day):" in src
+        ok_src = "daily_brief.py  v1.15" in src and 0 < i_sb < i_hl and "def scoreboard_block(day):" in src
         r10 = os.path.join(TMP, "r10")
         rows, left = SB.trade_rows(day, [rec("QQQ", "RunawayContinuation", "long", 50.0, iso(day, 9, 43),
                                              iso(day, 10, 0, 30), 101.6)], lambda s: lb)

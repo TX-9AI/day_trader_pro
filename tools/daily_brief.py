@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/daily_brief.py  v1.14  -  the post-trading-day brief (PDF) for any session.
+day_trader_pro/tools/daily_brief.py  v1.15  -  the post-trading-day brief (PDF) for any session.
+v1.15 2026-12-30  dtp r640 / BRIEF.14 (control's half of OTV5 r246 FADE.3) — THE BRIEF SHOWS FADE, THE PAPER-ONLY 15:45
+      TREND FADE ON SPX. The operator, 2026-12-30: he will switch FADE live after watching a few days of it in the daily
+      recap charts and wants to see the mechanics. From FADE's first day (config.PAPER_SETUPS, paper_setup_on): its
+      rows (strategy FADE) are taken out of every book (headline, after_cap, paper-on-cash) and shown on their own,
+      labelled PAPER, never in the day total, the cash re-scale (cash_strategies never holds it) or the paper-on-cash
+      line. The SPX chart (traded or not) draws each FADE trade: the 15:45-16:00 span shaded, a marker at 15:45 at SPX's
+      15:44 close, the long and short strikes as lines to 16:00, the settlement point and a label (tools/fade_view.py
+      marker_text: PAPER, the side and both strikes, the debit, SPX vs the prior close, the 16:00 settlement and P&L,
+      the 15:45 L-143f gate record: gap + gap_go / snap / gap fill / rv vs implied / %B / debit). Under the SPX chart a FADE
+      trade-table row and the day's FADE line; page one's day-totals table carries a "FADE — PAPER (beside, not in the
+      day total)" row and the same line. A full session with no FADE trade says why (the box journal's "[fade]
+      DECISION" line: DECLINE / NO PLAN with its reason, a TAKE with no trade row, or "no FADE decision line in the
+      day's log"); a 13:00 half day says "half day: FADE does not trade". --facts adds "fade" on those days only. A day
+      before FADE's first day with no FADE row reads exactly as before.
+      Gate NEW tests/check_fade_brief.py FB1-FB9.
 v1.14 2026-12-27  dtp r634 / SETUPS.1 — THE BRIEF NAMES ONLY THE SETUPS THAT COULD TRADE THAT DAY (REC-20261128-17).
       Hunt and OGAP were retired after the 11-23 session, but the brief's own tuples still named them as live: the cash
       re-scale's strategies, the shaded entry windows ("Runaway / Hunt", "OGAP"), the day-totals rows and "Sizing
@@ -181,6 +196,7 @@ import market_calendar                 # noqa: E402  (dtp: the 13:00 close of a 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import review_kit as RK                # noqa: E402  (v1.4: split, the one as-cash rule; read_breaker)
 import no_trade_why as NTW             # noqa: E402  (v1.11: why an untraded symbol booked nothing; stdlib only)
+import fade_view as FV                 # noqa: E402  (v1.15: FADE's marker, table row and why-no-trade; stdlib only)
 
 import matplotlib                      # noqa: E402
 matplotlib.use("Agg")
@@ -265,6 +281,14 @@ def entry_windows(day):
     for s in setups_on(day):
         out.setdefault(SETUP_WINDOWS[s], []).append(SHORT[s])
     return sorted([(a, b, " / ".join(labs)) for (a, b), labs in out.items()])
+
+
+def fade_on(day):
+    """v1.15 -> (on, box): FADE trades paper on `day` (config.paper_setup_on) and the box it trades on."""
+    c = _cfg()
+    box = (getattr(c, "PAPER_SETUPS", {}).get(FV.FADE) or ("SPX", ""))[0]
+    fn = getattr(c, "paper_setup_on", None)
+    return bool(fn and fn(FV.FADE, day)), box
 
 # palette (dataviz reference instance): neutral ink + status good/critical for win/loss
 INK, INK2, MUTED, GRID = "#0b0b0b", "#52514e", "#8a8984", "#e4e3df"
@@ -486,9 +510,10 @@ def resample(bars, minutes=5):
 CHART_H = 4.0   # inches: price panel over a volume panel (the operator, 2026-11-21: volume bars under every chart)
 
 # ── chart ─────────────────────────────────────────────────────────────────────────────────────────
-def chart(sym, bars, trades, day, minutes=5, vol_src=None, marks=None, windows=None):
+def chart(sym, bars, trades, day, minutes=5, vol_src=None, marks=None, windows=None, fade=None):
     """v1.11: `marks` [(et_time, label)] and `windows` (entry_windows(day) labels to shade) serve an untraded symbol's chart;
-    a traded symbol passes neither and draws exactly as v1.10."""
+    a traded symbol passes neither and draws exactly as v1.10. v1.15: `fade` [(row, decision)] draws each FADE paper
+    trade (fade_marks); None draws exactly as v1.14."""
     fig, (ax, axv) = plt.subplots(2, 1, figsize=(7.4, CHART_H), dpi=200, sharex=True,
                                   gridspec_kw={"height_ratios": [3.2, 1], "hspace": 0.04})
     b5 = resample(bars, minutes)
@@ -523,6 +548,10 @@ def chart(sym, bars, trades, day, minutes=5, vol_src=None, marks=None, windows=N
         used.add(lab)
     lo = min(b[3] for b in bars)
     hi = max(b[2] for b in bars)
+    if fade:                                                           # v1.15: FADE's strikes and settlement in view
+        _fy = [v for r, dec in fade for k_, v in FV.facts_of(r, dec).items()
+               if k_ in ("spx1544", "k", "ks", "settle") and v is not None]
+        lo, hi = min([lo] + _fy), max([hi] + _fy)
     span = hi - lo
     offs = [0.10, 0.20, 0.30, 0.15, 0.25]
     for i, r in enumerate(trades):
@@ -564,6 +593,7 @@ def chart(sym, bars, trades, day, minutes=5, vol_src=None, marks=None, windows=N
                     color=INK2, ha="center", va="bottom", zorder=7,
                     arrowprops=dict(arrowstyle="-", color=GRID, linewidth=0.5),
                     bbox=dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.85))
+    _fm = fade_marks(ax, axv, bars, day, fade, lo, hi, span)           # v1.15: FADE, paper, its own marks
     ax.set_ylim(lo - span * 0.36, hi + span * 0.36)
     ch = 13 if market_calendar.is_half_day(d0.date()) else 16
     ax.set_xlim(mdates.date2num(d0.replace(hour=9, minute=28)), mdates.date2num(d0.replace(hour=ch, minute=2)))
@@ -577,7 +607,9 @@ def chart(sym, bars, trades, day, minutes=5, vol_src=None, marks=None, windows=N
         for s in ("top", "right"):
             a_.spines[s].set_visible(False)
     ax.set_title(f"{sym}  ·  {day}  ·  {minutes}m candles, RTH (ET)  ·  " +
-                 ("markers at the underlying" if trades else "no trade"), fontsize=8.5, color=INK, loc="left")
+                 ("markers at the underlying" if trades else
+                  "FADE paper trade only, markers at the underlying" if fade else "no trade"),
+                 fontsize=8.5, color=INK, loc="left")
     # legend (identity never colour-only: shape + text)
     from matplotlib.lines import Line2D
     if trades:
@@ -588,10 +620,16 @@ def chart(sym, bars, trades, day, minutes=5, vol_src=None, marks=None, windows=N
     else:
         h = [Line2D([], [], marker="D", color="w", markerfacecolor=MUTED, markersize=5,
                     label="bot decision (journal)")] if marks else []
+    if fade:                                                           # v1.15
+        h.append(Line2D([], [], marker="D", color="w", markerfacecolor=FADE_COL, markeredgecolor=INK, markersize=6,
+                        label="FADE paper: 15:45 entry, 16:00 settle"))
     if used:
         h.append(plt.Rectangle((0, 0), 1, 1, color=ACCENT, alpha=0.12, label="entry window(s): " + ", ".join(sorted(used))))
     if h:
-        ax.legend(handles=h, loc="upper right" if trades else "lower right", fontsize=6.3, frameon=True,
+        _loc = "upper right" if trades else "lower right"
+        if _fm:                                                        # v1.15: the legend away from FADE's label
+            _loc = "lower right" if any(u for _t, u in _fm) else "upper right"
+        ax.legend(handles=h, loc=_loc, fontsize=6.3, frameon=True,
                   framealpha=0.9, edgecolor=GRID, ncol=3)
     fig.tight_layout(pad=0.4)
     buf = io.BytesIO()
@@ -599,6 +637,72 @@ def chart(sym, bars, trades, day, minutes=5, vol_src=None, marks=None, windows=N
     plt.close(fig)
     buf.seek(0)
     return buf
+
+
+FADE_COL = "#7a4fc4"     # v1.15: FADE's own marker colour (identity also by shape + the PAPER label, never colour only)
+
+
+def fade_marks(ax, axv, bars, day, fade, lo, hi, span):
+    """v1.15 (BRIEF.14): each FADE paper trade on the chart: the 15:45-16:00 span shaded, a diamond at 15:45 at SPX's
+    15:44 close, the long (solid) and short (dotted) strikes as lines to 16:00, the settlement point (o win / X loss)
+    linked dashed, and the label fade_view.marker_text (PAPER, side + strikes, debit, SPX vs prior close, settlement and
+    P&L, the 15:44 gate features), placed left of 15:45 on the side of the chart away from the price. Returns
+    [(label, label_at_top)]."""
+    out = []
+    d0 = dt.datetime.fromisoformat(day).replace(tzinfo=ET)
+    for j, (r, dec) in enumerate(fade or []):
+        f = FV.facts_of(r, dec)
+        tin = r.get("_in") or d0.replace(hour=15, minute=45)
+        tout = r.get("_out") or d0.replace(hour=16)
+        uin = f["spx1544"]
+        if uin is None:
+            b = bar_at(bars, tin)
+            uin = b[4] if b else None
+        if uin is None:
+            continue
+        xi, xo = mdates.date2num(tin), mdates.date2num(tout)
+        pnl = f["pnl"] or 0
+        col = WIN if pnl > 0 else LOSS
+        ax.axvspan(xi, xo, color=FADE_COL, alpha=0.07, zorder=0, linewidth=0)
+        axv.axvline(xi, color=FADE_COL, linewidth=0.7, linestyle=":", zorder=4)
+        for k, ls, lab in ((f["k"], "-", "long"), (f["ks"], ":", "short")):
+            if k is not None:
+                ax.hlines(k, xi, xo, colors=FADE_COL, linestyles=ls, linewidth=0.9, zorder=5)
+                ax.text(xi - 0.6 / 1440, k, f"{lab} {k:g}{(f['side'] or '?')[:1]}", fontsize=5.4, color=FADE_COL,
+                        ha="right", va="center", zorder=7)
+        ax.scatter([xi], [uin], marker="D", s=40, color=FADE_COL, edgecolor=INK, linewidth=0.8, zorder=8)
+        if f["settle"] is not None:
+            ax.plot([xi, xo], [uin, f["settle"]], color=col, linewidth=1.0, linestyle="--", zorder=6)
+            ax.scatter([xo], [f["settle"]], marker="o" if pnl > 0 else "X", s=38, color=col, edgecolor="white",
+                       linewidth=0.8, zorder=8)
+        txt = FV.marker_text(r, dec)
+        up = uin < (lo + hi) / 2
+        ty = (hi + span * 0.30) if up else (lo - span * 0.30)
+        ax.annotate(txt, xy=(xi, uin), xytext=(xi - (150 + 12 * j) / 1440, ty), fontsize=5.6, color=INK, ha="right",
+                    va="top" if up else "bottom", zorder=9,
+                    arrowprops=dict(arrowstyle="-", color=FADE_COL, linewidth=0.6),
+                    bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor=FADE_COL, linewidth=0.7,
+                              alpha=0.92))
+        out.append((txt, up))
+    return out
+
+
+def fade_pairs(fd):
+    """v1.15: the chart's [(row, decision)] for a fade_day result (None -> None)."""
+    if not fd or not fd.get("rows"):
+        return None
+    return [(r, fd.get("decision")) for r in fd["rows"]]
+
+
+def fade_table(fd):
+    """v1.15: FADE's trade table (trade_table's columns), labelled PAPER, or None without a FADE row."""
+    if not fd or not fd.get("rows"):
+        return None
+    hdr = ["#", "Strategy", "Side / contract", "Qty", "Entry (ET) @ debit", "Exit (ET) @ settle", "Exit reason",
+           "P&L (paper)", "Fees", "Net"]
+    data = [hdr] + [FV.table_row(r, r.get("_n", "F"), r.get("_fee")) for r in fd["rows"]]
+    w = [0.2, 0.6, 0.92, 0.28, 0.8, 0.8, 1.62, 0.76, 0.5, 0.76]
+    return table(data, [x * inch for x in w])
 
 
 # ── pdf ───────────────────────────────────────────────────────────────────────────────────────────
@@ -622,10 +726,12 @@ def P(t, st="body"):
     return Paragraph(esc(t), S[st])
 
 
-def table(data, widths, header=True, bold_last=False, align_right=()):
+def table(data, widths, header=True, bold_last=False, align_right=(), bold_at=None):
+    """v1.15: `bold_at` (a row index) is the bold total row when rows follow it (FADE's paper row); default the last."""
     rows = []
+    bi = len(data) - 1 if bold_at is None else bold_at
     for i, row in enumerate(data):
-        st = "cellb" if (header and i == 0) or (bold_last and i == len(data) - 1) else "cell"
+        st = "cellb" if (header and i == 0) or (bold_last and i == bi) else "cell"
         rows.append([Paragraph(esc(c), S[st]) if not isinstance(c, Paragraph) else c for c in row])
     t = Table(rows, colWidths=widths, repeatRows=1 if header else 0)
     sty = [("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -634,7 +740,7 @@ def table(data, widths, header=True, bold_last=False, align_right=()):
            ("TOPPADDING", (0, 0), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6),
            ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]
     if bold_last:
-        sty.append(("LINEABOVE", (0, -1), (-1, -1), 0.6, colors.HexColor(INK2)))
+        sty.append(("LINEABOVE", (0, bi), (-1, bi), 0.6, colors.HexColor(INK2)))
     t.setStyle(TableStyle(sty))
     return t
 
@@ -737,6 +843,8 @@ def fleet_roster(day, traded=()):
 def compute(day):
     """The data pass, shared by the PDF and --facts (v1.1): one place computes every figure both print."""
     every, tmeta, dropped = load_day_trades(day)
+    fade_rows = [r for r in every if r.get("strategy") == FV.FADE]      # v1.15: FADE is paper, its own line, never a book
+    every = [r for r in every if r.get("strategy") != FV.FADE]
     trades = [r for r in every if r.get("_book", RK.HEADLINE) == RK.HEADLINE]   # v1.4: as cash would have traded
     after_cap = [r for r in every if r.get("_book") == RK.AFTER_CAP]
     paper_on_cash = [r for r in every if r.get("_book") == RK.PAPER_ON_CASH]
@@ -762,6 +870,16 @@ def compute(day):
                 proxied[_sym] = _px
     vix = tape_stats(bars.get("VIX") or [])
     no_trade = {s: NTW.explain(day, s, bars=bars.get(s)) for s in untraded}   # v1.11: never raises
+    _fon, _fbox = fade_on(day)                                          # v1.15: None on a day FADE did not exist
+    try:
+        fade = FV.fade_day(day, fade_rows, _fon, market_calendar.is_half_day(dt.date.fromisoformat(day)),
+                           base=NTW.BOTLOG_DIR, sym=_fbox)
+    except Exception as exc:                                            # noqa: BLE001 - the brief goes on
+        fade = {"sym": _fbox, "rows": fade_rows, "decision": None, "lines": [], "source": "error",
+                "status": f"FADE (PAPER): NOT DETERMINED ({type(exc).__name__}: {exc})."}
+    if fade:
+        for i, r in enumerate(fade["rows"], 1):
+            r["_n"] = f"F{i}"
 
     tot_p = sum(r["_pnl"] for r in trades)
     tot_f = sum(r["_fee"] or 0 for r in trades)
@@ -785,7 +903,7 @@ def compute(day):
             "order": order, "bars": bars, "binfo": binfo, "proxied": proxied, "vix": vix, "tot_p": tot_p,
             "tot_f": tot_f, "unpriced": unpriced, "nwin": nwin, "cash_rows": cash_rows,
             "after_cap": after_cap, "paper_on_cash": paper_on_cash, "would_pop": would_pop(day),
-            "roster": roster, "roster_src": roster_src, "untraded": untraded, "no_trade": no_trade}
+            "roster": roster, "roster_src": roster_src, "untraded": untraded, "no_trade": no_trade, "fade": fade}
 
 
 def would_pop(day):
@@ -877,6 +995,11 @@ def facts(day):
                        "catastrophic cap) and a cash box's paper rows are beside, never inside (OTV5 r151, dtp r578)",
             "after_cap": _extra(c["after_cap"]), "paper_on_cash": _extra(c["paper_on_cash"]),
             "would_pop": c["would_pop"],
+            **({"fade": {"sym": c["fade"]["sym"], "status": c["fade"]["status"], "source": c["fade"]["source"],
+                         "decision": c["fade"]["decision"],
+                         "trades": [{"trade_id": r.get("trade_id"), "pnl_paper_usd": FV._f(r.get("pnl_usd")),
+                                     "fee_usd": r.get("_fee"), "marker": FV.marker_text(r, c["fade"]["decision"])}
+                                    for r in c["fade"]["rows"]]}} if c.get("fade") else {}),
             "cash": [{"symbol": x[0]["symbol"], "strategy": SHORT.get(x[0]["strategy"]), "budget": x[1],
                       "entry_mark": x[2], "paper_qty": x[3], "cash_qty": x[4], "pnl_per_contract": round(x[5], 2),
                       "cash_pnl": round(x[6], 2), "cash_fees": round(x[7], 2)} for x in c["cash_rows"]]}
@@ -1046,6 +1169,27 @@ def watch_chart(RW, sc):
     return buf, 1.05 * rows_ + 0.2
 
 
+def fade_totals_row(fd):
+    """v1.15: page one's FADE row, below the day total: paper, beside it, never in it."""
+    rs = fd["rows"]
+    p = sum(float(r.get("pnl_usd") or 0) for r in rs)
+    f = sum(r.get("_fee") or 0 for r in rs)
+    return ["FADE — PAPER (beside, not in the day total)", str(len(rs)), str(sum(1 for r in rs if float(
+        r.get("pnl_usd") or 0) > 0)), money(p), money(f, sign=False), money(p - f)]
+
+
+def fade_block(fd):
+    """v1.15: under FADE's box chart: its PAPER trade table (when it traded) and the day's FADE line."""
+    if not fd:
+        return []
+    out = []
+    t = fade_table(fd)
+    if t is not None:
+        out += [Spacer(1, 3), t]
+    out.append(Paragraph("<b>FADE (paper).</b> " + esc(fd["status"].split(": ", 1)[-1]), S["body"]))
+    return out
+
+
 def build(day, notes, out_dir, recs=None, leads=None):
     c = compute(day)
     trades, tmeta, dropped, by_sym = c["trades"], c["tmeta"], c["dropped"], c["by_sym"]
@@ -1054,6 +1198,7 @@ def build(day, notes, out_dir, recs=None, leads=None):
     tot_p, tot_f, unpriced, nwin, cash_rows = c["tot_p"], c["tot_f"], c["unpriced"], c["nwin"], c["cash_rows"]
     untraded, no_trade = c["untraded"], c["no_trade"]                  # v1.11
     roster, roster_src = c["roster"], c["roster_src"]
+    fd = c.get("fade")                                                 # v1.15: FADE (paper), None before its day
 
     notes = normalize_notes(notes)
     snotes = notes.get("symbols", {})
@@ -1118,7 +1263,12 @@ def build(day, notes, out_dir, recs=None, leads=None):
             data.append([k, str(n), str(w), money(p), money(f, sign=False), money(p - f)])
     data.append(["Day total", str(len(trades)), str(nwin), money(tot_p), money(tot_f, sign=False),
                  money(tot_p - tot_f)])
-    st.append(table(data, [x * inch for x in (2.6, 0.6, 0.55, 1.2, 1.1, 1.2)], bold_last=True))
+    _bold = len(data) - 1
+    if fd and fd["rows"]:                                # v1.15: FADE, paper, beside the total (never inside it)
+        data.append(fade_totals_row(fd))
+    st.append(table(data, [x * inch for x in (2.6, 0.6, 0.55, 1.2, 1.1, 1.2)], bold_last=True, bold_at=_bold))
+    if fd:
+        st.append(P(fd["status"], "small"))
     if any(k == "OGAP" for k in by_strat):
         n, p, f, w = by_strat["OGAP"]
         st.append(P(f"Benchmark setups only ({', '.join(x for x in _rows if x != 'OGAP')}): {money(tot_p - p)} on "
@@ -1161,8 +1311,10 @@ def build(day, notes, out_dir, recs=None, leads=None):
     gaps = []
     for s in order:
         block = [P(f"{s}  ·  {len(by_sym[s])} trade(s)  ·  {money(sym_pnl[s])} at the mark", "h2")]
+        _fd = fd if fd and fd.get("sym") == s else None                # v1.15: FADE on its box's chart
         if bars.get(s):
-            block.append(Image(chart(s, bars[s], by_sym[s], day, vol_src=proxied.get(s)), width=7.4 * inch, height=CHART_H * inch))
+            block.append(Image(chart(s, bars[s], by_sym[s], day, vol_src=proxied.get(s), fade=fade_pairs(_fd)),
+                               width=7.4 * inch, height=CHART_H * inch))
             sp = spikes(bars[s])
             if sp:
                 block.append(P(f"Possible bad prints (a bar 3% off both neighbours): {', '.join(f'{t:%H:%M}' for t in sp)}.",
@@ -1173,6 +1325,7 @@ def build(day, notes, out_dir, recs=None, leads=None):
                            f"{binfo.get(s, {}).get('objects', 0)} objects). Chart omitted.", "small"))
         block.append(Spacer(1, 3))
         block.append(trade_table(by_sym[s]))
+        block.extend(fade_block(_fd))
         st.append(KeepTogether(block))
         ts_ = tape_stats(bars.get(s) or [])
         sn = snotes.get(s, {})
@@ -1200,11 +1353,12 @@ def build(day, notes, out_dir, recs=None, leads=None):
                     "of the setups active on the box; grey diamonds: the bot's decisions at the underlying.", "small"))
     for s in untraded:
         nt = no_trade.get(s) or {"lines": ["Why no trade: NOT DETERMINED — no result."], "marks": [], "setups": []}
-        block = [P(f"{s}  ·  no trade", "h2")]
+        _fd = fd if fd and fd.get("sym") == s else None                # v1.15: FADE on its box's chart
+        block = [P(f"{s}  ·  no trade" + ("  ·  FADE paper trade" if _fd and _fd["rows"] else ""), "h2")]
         if bars.get(s):
             wins = [lab for _a, _b, lab in entry_windows(day) if any(x in lab for x in nt.get("setups") or [])]
             block.append(Image(chart(s, bars[s], [], day, vol_src=proxied.get(s), marks=nt.get("marks"),
-                                     windows=wins), width=7.4 * inch, height=CHART_H * inch))
+                                     windows=wins, fade=fade_pairs(_fd)), width=7.4 * inch, height=CHART_H * inch))
             sp = spikes(bars[s])
             if sp:
                 block.append(P(f"Possible bad prints (a bar 3% off both neighbours): {', '.join(f'{t:%H:%M}' for t in sp)}.",
@@ -1218,6 +1372,7 @@ def build(day, notes, out_dir, recs=None, leads=None):
                         f"at {ts_['high_t']:%H:%M}, low {ts_['low']:,.2f} at {ts_['low_t']:%H:%M}; first hour "
                         f"{pct(ts_['fh'])}, 11:00→15:45 {pct(ts_['mid'])}.") if ts_ else "No bars.", "small"))
         block.append(Paragraph("<b>Why no trade.</b> " + esc(" ".join(nt["lines"])), S["body"]))
+        block.extend(fade_block(_fd))
         sn = snotes.get(s, {})
         if sn.get("tape") or sn.get("better"):
             block.append(Paragraph("<b>Analyst.</b> " + esc(" ".join(x for x in (sn.get("tape"), sn.get("better")) if x)),
@@ -1448,6 +1603,10 @@ def build(day, notes, out_dir, recs=None, leads=None):
                 f"<SYM>.journal.gz, ~/reviews/refusals/{day}.csv, the 1m bars (tools/no_trade_why.py v1.0)" + (
                     "; NOT DETERMINED for " + ", ".join(s for s in untraded if not no_trade[s]["determined"])
                     if any(not no_trade[s]["determined"] for s in untraded) else "") + "."]
+    if fd:                                               # v1.15
+        base_src.append(f"FADE (v1.15, paper only): the trades rows of strategy FADE ({len(fd['rows'])} on {day}; beside "
+                        f"every figure, never in one) and the box's \"[fade]\" log lines from {fd['source']} "
+                        f"(tools/fade_view.py v1.0).")
     for s_ in base_src + sources:
         st.append(P("· " + s_, "small"))
     doc.build(st, onFirstPage=on_page, onLaterPages=on_page)

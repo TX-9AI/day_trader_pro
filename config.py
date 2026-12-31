@@ -1,4 +1,10 @@
-# day_trader_pro/config.py — v0.5.0
+# day_trader_pro/config.py — v0.6.0
+# v0.6.0 (2026-12-30) — dtp r640 / BRIEF.14 (control's half of OTV5 r246 FADE.3). NEW PAPER_SETUPS (setup -> (its box,
+#   its first ET day)) and paper_setup_on(setup, day): a setup that trades PAPER ONLY, on every box the cash ones
+#   included, while it is evaluated (FADE: the 15:45 trend fade, SPX only, OTV5 box flag fade = paper_only). Never a
+#   live setup: not in LIVE_SETUPS, never in the brief's cash re-scale or the live scoreboard books. The daily brief
+#   draws its trade on the box's chart and says why it did not trade from its first day on; an older day reads as it
+#   did. Reporting only: no box reads this file.
 # v0.5.0 (2026-12-27) — dtp r634 / SETUPS.1 (REC-20261128-17, APPROVED-to-build 11-28). ONE LIST OF THE LIVE AND THE
 #   RETIRED SETUPS FOR THE REPORTS. Only PARK and RunawayContinuation trade (the operator, 2026-11-23: "The hunt & OGAP
 #   are trash. Retire them both after this session today"; ORBStrategy retired for good 2026-10-12: "We are not
@@ -167,6 +173,19 @@ def setups_on(day=None):
     retired setup whose retirement day is after `day`, in RETIRED_SETUPS order."""
     old = tuple(s for s, d in RETIRED_SETUPS.items() if day is not None and str(day) < d)
     return LIVE_SETUPS + old
+
+
+# 2026-12-30 — r640 (BRIEF.14): PAPER-ONLY SETUPS under evaluation (OTV5 box flag <setup> = paper_only; never cash, never
+# re-sized as cash, never a live scoreboard book). setup -> (its box, the first ET day it trades on that box).
+PAPER_SETUPS = {
+    "FADE": ("SPX", "2026-12-31"),
+}
+
+
+def paper_setup_on(setup, day=None):
+    """r640 — True when paper-only `setup` trades on ET day `day` ("YYYY-MM-DD"; None = from its first day on)."""
+    v = PAPER_SETUPS.get(str(setup or ""))
+    return bool(v) and (day is None or str(day) >= v[1])
 
 
 def data_only_on(sym, day=None):

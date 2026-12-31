@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/scoreboard_weekly.py  v1.0
+day_trader_pro/tools/scoreboard_weekly.py  v1.1
+v1.1  2026-12-30  dtp r640 / BRIEF.14 (control's half of OTV5 r246 FADE.3) — A PAPER-ONLY SETUP IS SCORED IN PAPER, NEVER
+      LIVE. FADE (the 15:45 trend fade, SPX, OTV5 box flag fade = paper_only) is read from the trade files beside PARK
+      and Runaway (PAPER_ONLY = config.PAPER_SETUPS), but only into part 2 (a "FADE paper (SPX only)" row, week and
+      since, no index / equity split) and part 4 (one "FADE (paper, SPX only)" proposal line), and only on a week whose
+      Friday is on or after its first day; a FADE row is never a LIVE book, whatever its paper_trade says. An earlier
+      week's page is byte-identical.
 v1.0  2026-12-27  dtp r636 / SCORE.3 — THE SATURDAY LIVE SCOREBOARD: EACH WEEK TURNED INTO ONE P&L DECISION PER SETUP.
       The operator approved the build 2026-12-27 (scoreboard = top priority, 12-04: "win rate, better entries & less
       giveback"; L-134 showed SPX's total rests on 3 trades). One deterministic page that the Saturday brief embeds
@@ -62,9 +68,16 @@ QUEUE = os.path.join(HOME, "reviews", "WEEKEND_STUDIES.md")
 CASH_START = "2026-11-30"                 # QQQ cash from Mon 2026-11-30 (OTV5 r161); the running totals start here
 PARK, RUNAWAY = "PARK", "RunawayContinuation"
 SETUPS = (PARK, RUNAWAY)
+FADE = "FADE"
+try:                                      # v1.1: the paper-only setups and their first day (config.PAPER_SETUPS)
+    import config as _CFG  # noqa: E402
+    PAPER_ONLY = {k: v[1] for k, v in getattr(_CFG, "PAPER_SETUPS", {}).items()}
+    PAPER_BOX = {k: v[0] for k, v in getattr(_CFG, "PAPER_SETUPS", {}).items()}
+except Exception:                         # noqa: BLE001 - unreadable: none
+    PAPER_ONLY, PAPER_BOX = {}, {}
 INDEX = ("QQQ", "SPX")
 EQUITIES = "Equities"                     # every non-index cash row, one book per setup (its symbols named)
-SHORT = {PARK: "PARK", RUNAWAY: "Runaway"}
+SHORT = {PARK: "PARK", RUNAWAY: "Runaway", FADE: "FADE"}
 MIN_N = 8                                 # below this many cumulative trades a book is never cut or changed
 TOP_K = 3                                 # L-134: the total without the three largest trades
 BOOT_N, BOOT_SEED, CI_LO, CI_HI = 5000, 1, .05, .95
@@ -98,10 +111,12 @@ def load(lo, hi, trades_dir=TRADES):
         with open(p, encoding="utf-8", newline="") as fh:
             raw = list(csv.DictReader(fh))
         for r, bk in zip(raw, RK.split(raw, modes=RK.modes_for_file(p))):
-            if r.get("strategy") not in SETUPS:
+            if r.get("strategy") not in SETUPS and not (r.get("strategy") in PAPER_ONLY
+                                                        and d >= PAPER_ONLY[r["strategy"]]):   # v1.1: from its day
                 continue
             rows.append({"day": d, "sym": (r.get("sym") or "").upper(), "strat": r["strategy"],
-                         "pnl": _f(r.get("pnl_usd")), "fee": _f(r.get("fee")), "live": not RK.is_paper(r),
+                         "pnl": _f(r.get("pnl_usd")), "fee": _f(r.get("fee")),
+                         "live": not RK.is_paper(r) and r["strategy"] not in PAPER_ONLY,     # v1.1: never live
                          "book": bk, "tid": r.get("trade_id", "")})
     return rows, days
 
@@ -343,12 +358,13 @@ def score(fri, trades_dir=TRADES, leads=LEADS, queue=QUEUE):
                           "syms": sorted({x["sym"] for x in cum}) if s == EQUITIES else [s]})
     cash_days = {s: sorted({x["day"] for x in live if x["sym"] == s}) for s in list(INDEX) + eq_syms}
     psetups = []
-    for st in SETUPS:
+    for st in SETUPS + tuple(s for s, d0 in PAPER_ONLY.items() if d0 <= fri):    # v1.1: from its first day on
         cum = [x for x in paper if x["strat"] == st]
         wk = [x for x in cum if mon <= x["day"] <= fri]
         c, w = stats(cum), stats(wk)
         dec, why = propose(c, w, reads, st)
         psetups.append({"setup": st, "week": w, "cum": c, "proposal": dec, "reason": why,
+                        **({"paper_only": True} if st in PAPER_ONLY else {}),
                         "split": {g: {"week": stats([x for x in wk if (x["sym"] in INDEX) == (g == "index")]),
                                       "cum": stats([x for x in cum if (x["sym"] in INDEX) == (g == "index")])}
                                   for g in ("index", "equity")}})
@@ -416,9 +432,12 @@ def render_md(sc):
           + ". A symbol's paper days are paper rows and count in PAPER below (QQQ was paper 12-09..12-18).", ""]
     L += ["### PAPER (fleet, paper rows only; not cash) by setup", "", HEAD]
     for p in sc["paper"]:
-        lab = "%s paper" % SHORT[p["setup"]]
+        lab = "%s paper" % SHORT[p["setup"]] + (" (%s only)" % PAPER_BOX.get(p["setup"], "?")
+                                                if p.get("paper_only") else "")
         L.append(_row(lab, "week " + wk, p["week"]))
         L.append(_row(lab, "since " + sc["cash_start"][5:], p["cum"]))
+        if p.get("paper_only"):
+            continue
         for g in ("index", "equity"):
             L.append(_row("· %s %s" % (lab, g), "since " + sc["cash_start"][5:], p["split"][g]["cum"]))
     L += ["", "Paper rows on a cash box's day (a walled setup) counted here: %d. After the paper breaker would have "
@@ -442,7 +461,8 @@ def render_md(sc):
     for b in sc["live"]:
         L.append("- **%s (live): %s** — %s" % (_lab(b), b["proposal"], b["reason"]))
     for p in sc["paper"]:
-        L.append("- **%s (paper fleet): %s** — %s" % (SHORT[p["setup"]], p["proposal"], p["reason"]))
+        L.append("- **%s (%s): %s** — %s" % (SHORT[p["setup"]], "paper, %s only" % PAPER_BOX.get(p["setup"], "?") if p.get("paper_only") else
+                                               "paper fleet", p["proposal"], p["reason"]))
     L.append("")
     return "\n".join(L)
 
