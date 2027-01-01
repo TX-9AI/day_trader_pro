@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/morning_check.py — v1.9
+day_trader_pro/tools/morning_check.py — v1.10
+v1.10 2027-01-01  dtp r642 / MCHK.2 (REC-20261231-5) — THE 11:10 PARK RUN NO LONGER TESTS THE RETIRED PARK_SMA50 SHADOW.
+      OTV5 r245 (PARK.11 CONT) took the r90 PARK_SMA50 shadow out of PARK (park_plan no longer calls
+      shadow_rules.record_park, so no shadow_park_sma50 plan_check row and no "[shadow-rule] PARK_SMA50" log line is
+      written), but the CONT plan still writes its "gap" check, which OTV5 tools/shadow_rule_status.py counts as the
+      rule's decisions: 12-31 CVX, NFLX and QQQ read "PARK_SMA50 RED 39 decisions, 0 rows", the run paged critical
+      and dtp-morning-check.service was left failed. r245 writes no replacement shadow, so the test is RETIRED, not
+      re-pointed: NEW RETIRED_RULES {"PARK_SMA50": ("2026-12-31", "OTV5 r245")} and rules_for(step, day). From its
+      day the box's PARK_SMA50 entry is read but never tested - no RED, not counted, no "all rows unknown", no
+      equity / index split - and the run says so every time: the park line reads "PARK_SMA50 retired (OTV5 r245),
+      not tested" in place of its count and the report carries one note naming the boxes that still reported it
+      (their decisions / rows). A day before 2026-12-31 reads exactly as v1.9. HUNT_OR_EM, the daily candles, the
+      option-candles manifests, the ssh retry and the 09:19 wake run are unchanged.
 v1.9  2026-12-27  dtp r628 / CRED.1 — BROKER.1'S "ok" NEEDS AN oauth/token 200 SINCE THE START. On the boxes' tastytrade
       13.x SDK "TastyTrade session established" is logged when the Session object is built, before any token exchange
       (the exchange is lazy), so v1.6 read a box as ok on a credential the broker had never accepted (found by r627
@@ -114,13 +126,29 @@ from datetime import datetime
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-__version__ = "1.8"
+__version__ = "1.10"
 
 OTV5 = os.environ.get("DTP_OTV5_TREE", os.path.expanduser("~/OTV5"))
 REPORT_DIR = os.environ.get("DTP_MORNING_CHECK_DIR", os.path.expanduser("~/reviews/morning_check"))
 INDEX = {"SPX", "QQQ", "SPY", "IWM", "NDX", "XSP"}
 STEPS = ("wake", "hunt", "park")
 RETRY_PAUSE_S = 5           # v1.7 MCHK.1: the one pause before a box whose ssh answered 255 is asked again
+# v1.10 MCHK.2: a shadow rule OTV5 stopped writing -> (the first ET day it is not tested, the OTV5 rev that retired it).
+# Never dropped silently: from that day the run's line and report name it as retired.
+RETIRED_RULES = {"PARK_SMA50": ("2026-12-31", "OTV5 r245")}
+SHADOW_RULES = {"hunt": ["HUNT_OR_EM"], "park": ["PARK_SMA50", "HUNT_OR_EM"]}
+
+
+def rule_retired(rule, day):
+    """-> the OTV5 rev that retired `rule` when it is retired on ET `day` (YYYY-MM-DD), else None."""
+    r = RETIRED_RULES.get(rule)
+    return r[1] if r and day >= r[0] else None
+
+
+def rules_for(step, day):
+    """-> (the rules the step tests on `day`, the step's rules retired on `day`)."""
+    rules = SHADOW_RULES.get(step, [])
+    return [r for r in rules if not rule_retired(r, day)], [r for r in rules if rule_retired(r, day)]
 
 try:
     from zoneinfo import ZoneInfo
@@ -675,6 +703,8 @@ def step_shadow(day, step, fleet_fn=None, map_fn=None, script=None, bars_fn=None
             sym, err1, RETRY_PAUSE_S, "rc 255 again" if rc2 == 255 else "answered (rc %s)" % rc2))
     twice = {sym for sym, _e, rc2 in retried if rc2 == 255}
     tot = {"HUNT_OR_EM": collections.Counter(), "PARK_SMA50": collections.Counter()}
+    rules, retired = rules_for(step, day)                                   # v1.10 MCHK.2
+    seen_retired = collections.defaultdict(list)
     split = {"equity": collections.Counter(), "index": collections.Counter()}
     answered = 0
     for sym, st in recs:
@@ -689,6 +719,9 @@ def step_shadow(day, step, fleet_fn=None, map_fn=None, script=None, bars_fn=None
             continue
         answered += 1
         for rule, v in s.get("rules", {}).items():
+            if rule_retired(rule, day):                                     # v1.10 MCHK.2: read, never tested
+                seen_retired[rule].append("%s %d/%d" % (sym, v.get("decisions", 0), v.get("rows", 0)))
+                continue
             tot.setdefault(rule, collections.Counter()).update(v.get("mix", {}))
             if rule == "PARK_SMA50":
                 split["index" if sym in INDEX else "equity"].update(v.get("mix", {}))
@@ -712,7 +745,9 @@ def step_shadow(day, step, fleet_fn=None, map_fn=None, script=None, bars_fn=None
         notes += b_notes
         lines += b_lines
         daily_red = b_reds
-    rules = ["HUNT_OR_EM"] if step == "hunt" else ["PARK_SMA50", "HUNT_OR_EM"]
+    for rule in sorted(seen_retired):
+        notes.append("%s retired (%s, dtp r642 MCHK.2) - not tested; still reported by %d box(es), decisions/rows: %s"
+                     % (rule, rule_retired(rule, day), len(seen_retired[rule]), ", ".join(seen_retired[rule])))
     for rule in rules:
         mix = tot.get(rule, collections.Counter())
         n = sum(mix.values())
@@ -724,10 +759,11 @@ def step_shadow(day, step, fleet_fn=None, map_fn=None, script=None, bars_fn=None
         return "%s %d rows on %d box(es) (%s)" % (rule, sum(mix.values()), boxes,
                                                  " ".join("%s %d" % kv for kv in sorted(mix.items())) or "none yet")
     head = "MORNING CHECK %s %s: " % ("09:50" if step == "hunt" else "11:10", step)
-    body = "; ".join(fmt(r) for r in rules)
+    body = "; ".join(["%s retired (%s), not tested" % (r, rule_retired(r, day)) for r in retired]
+                     + [fmt(r) for r in rules])
     if step == "hunt":
         body += " | daily candles %s" % ("RED %d" % len(daily_red) if daily_red else "ok")
-    if step == "park":
+    if step == "park" and "PARK_SMA50" in rules:
         body += " | PARK equity %s, index %s" % (
             " ".join("%s %d" % kv for kv in sorted(split["equity"].items())) or "-",
             " ".join("%s %d" % kv for kv in sorted(split["index"].items())) or "-")
