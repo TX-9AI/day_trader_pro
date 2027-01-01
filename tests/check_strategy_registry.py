@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """
-tests/check_strategy_registry.py  v1.8
+tests/check_strategy_registry.py  v1.9
+v1.9  2027-01-01  dtp r643 / REG.1 (control's missing half of OTV5 r246 FADE.3) — R13 (new): PAPER ONLY IS ITS OWN CLASS, AND
+      dtp's OWN SETUP LISTS MUST DECODE. OTV5 r246 (HEAD from 2026-12-31 22:14 UTC) added FADE, paper only; dtp r640 (its
+      brief half, landed first) put it in config.PAPER_SETUPS and never in strategy_registry, and its suite ran against
+      OTV5 r245, so R2 / R11 went red only after both had landed. R13: (a) strategy_registry.PAPER is exactly OTV5's
+      paper-only setups (a box flag schema key with no `on` value, or execution/order_router.NEVER_LIVE, both by ast),
+      except a dtp name whose config.PAPER_SETUPS first day is still ahead (its dtp half may land first); (b) PAPER ==
+      config.PAPER_SETUPS; (c) each PAPER name decodes to its own code, status PAPER_ONLY, in no other table, never in
+      config.LIVE_SETUPS or setups_on; (d) the OTV5 boxes whose flag file sets its key to paper_only are exactly its
+      config box, and its code is the pinned PAPER_CODES one (FADE -> FADE); (e) config.LIVE_SETUPS are LIVE REGISTRY names and config.RETIRED_SETUPS decode as RETIRED (what
+      would have turned r640's own suite red, whatever OTV5's HEAD); (f) trade_report's PROVENANCE names a FADE row
+      neither UNREGISTERED nor RETIRED. R5 accepts an OTV5-only PAPER name (otv4 is frozen); R11's live set leaves the
+      paper-only setups out. Red on r642 (83e6ace) at R2, R11, R13; green on strategy_registry v1.15.
 v1.8  2026-11-23  dtp r579 / TRIM.2 (control's half of OTV5 r153) — HISTORY_CODES gains LiquidityHunt -> HUNT and OGAP -> OGAP:
       OTV5 r153 makes both DORMANT with no switch (OGAP's schema key gone), so R11 wants them out of REGISTRY and R12 wants
       their rows still decoded. Red on ad4ca34 at R11 once OTV5 r153 is HEAD (LiquidityHunt, OGAP listed, not active);
@@ -82,6 +94,9 @@ HISTORY_CODES = {"ORBStrategy": "ORBS", "VOLT": "VOLT", "ATPButterfly": "ATPB", 
                  "LiquidityHunt": "HUNT",     # v1.8 (r579, TRIM.2): the Hunt is retired, its rows decode
                  "OGAP": "OGAP"}              # v1.8 (r579, TRIM.2): OGAP is retired, its rows decode
 
+# v1.9 (r643) — the codes the paper-only setups print, pinned here (as HISTORY_CODES) so a changed code goes red.
+PAPER_CODES = {"FADE": "FADE"}                # OTV5 r246 FADE.3: the 15:45 SPX trend fade, paper only
+
 # 📊 MEASURED from the SOFI box 2026-09-25, not assumed: the strategy names
 # TEST declares. If TEST adds one, R2 goes red until it is registered — which
 # is the point, since a new TEST strategy entering the corpus unannounced is
@@ -130,6 +145,12 @@ def _declared(tree):
 def _otv5_schema_setups():
     """v1.7 — {setup: default} from OTV5 utils/box_flags.py SCHEMA (Key(key, setup, allowed, default) calls), by ast;
     {} when the file or the schema is absent (OTV5 before r148)."""
+    return {s: v[2] for s, v in _otv5_schema_rows().items()}
+
+
+def _otv5_schema_rows():
+    """v1.9 — {setup: (key, can_go_live, default)} from OTV5 utils/box_flags.py SCHEMA, by ast. can_go_live is False only
+    when `allowed` is a literal tuple without "on" (r246: fade = (OFF, PAPER_ONLY)); a named tuple (LANES) can."""
     path = os.path.join(OTV5, "utils", "box_flags.py")
     if not os.path.exists(path):
         return {}
@@ -149,14 +170,42 @@ def _otv5_schema_setups():
         tgt = getattr(node, "target", None) or (node.targets[0] if isinstance(node, ast.Assign) else None)
         if isinstance(tgt, ast.Name) and tgt.id == "SCHEMA" and isinstance(node.value, ast.Dict):
             out = {}
+            val = lambda e: names.get(e.id) if isinstance(e, ast.Name) else getattr(e, "value", None)
             for v in node.value.values:
                 if isinstance(v, ast.Call) and len(v.args) >= 2:
                     setup = v.args[1].value
                     d = v.args[3] if len(v.args) >= 4 else None
-                    dv = (names.get(d.id) if isinstance(d, ast.Name) else getattr(d, "value", None)) if d is not None else "on"
-                    out[setup] = dv
+                    dv = val(d) if d is not None else "on"
+                    a = v.args[2] if len(v.args) >= 3 else None
+                    live = not (isinstance(a, ast.Tuple) and "on" not in [val(e) for e in a.elts])
+                    out[setup] = (v.args[0].value, live, dv)
             return out
     return {}
+
+
+def _otv5_never_live():
+    """v1.9 — OTV5 execution/order_router.NEVER_LIVE (r246), by ast; () when absent."""
+    path = os.path.join(OTV5, "execution", "order_router.py")
+    if not os.path.exists(path):
+        return ()
+    for node in ast.walk(ast.parse(open(path, encoding="utf-8").read())):
+        tgt = getattr(node, "target", None) or (node.targets[0] if isinstance(node, ast.Assign) else None)
+        if isinstance(tgt, ast.Name) and tgt.id == "NEVER_LIVE" and isinstance(node.value, (ast.Tuple, ast.List)):
+            return tuple(e.value for e in node.value.elts if isinstance(e, ast.Constant))
+    return ()
+
+
+def _otv5_paper_only():
+    """v1.9 — the OTV5 setups that cannot trade cash: a schema key with no `on` value, or NEVER_LIVE."""
+    return {s for s, (k, live, d) in _otv5_schema_rows().items() if not live} | set(_otv5_never_live())
+
+
+def _otv5_boxes_set(key, value):
+    """v1.9 — the OTV5 deploy/box_flags/<BOX> files with the line `key = value` (README excluded)."""
+    import glob
+    rx = re.compile(r"^" + re.escape(key) + r"[ \t]*=[ \t]*" + re.escape(value) + r"[ \t]*(#.*)?$", re.M)
+    return {os.path.basename(f) for f in glob.glob(os.path.join(OTV5, "deploy", "box_flags", "*"))
+            if os.path.basename(f) != "README" and rx.search(open(f, encoding="utf-8", errors="replace").read())}
 
 
 def _otv5_active_trades():
@@ -244,6 +293,7 @@ def main():
         diff = {k: (codes.get(k), mirror.get(k)) for k in mirror if codes.get(k) != mirror.get(k)}
         # v1.8 (r579): or a HISTORICAL name that only ever ran on OTV5 (OGAP, retired by OTV5 r153; otv4 never saw it)
         o5_only = {n for n, h in getattr(SR, "HISTORICAL", {}).items() if tuple(h[1]) == (SR.OTV5,)}
+        o5_only |= {n for n, h in getattr(SR, "PAPER", {}).items() if tuple(h[1]) == (SR.OTV5,)}   # v1.9 (r643): FADE
         extra = sorted(k for k in set(codes) - set(mirror) if k not in SR.REGISTRY and k not in o5_only)
         ck("R5", not diff and not extra,
            f"all {len(mirror)} codes in the frozen otv4/query.py decode the same here; OTV5-era only: "
@@ -333,7 +383,8 @@ def main():
     # v1.7: plus every box flag schema setup whose default is on; every schema setup has a code
     try:
         sch = _otv5_schema_setups()
-        act = (_otv5_active_trades() | {s for s, d in sch.items() if d == "on"}) - set(NOT_REGISTERED)
+        act = (_otv5_active_trades() | {s for s, d in sch.items() if d == "on"}) - set(NOT_REGISTERED) \
+            - _otv5_paper_only()                              # v1.9 (r643): paper only is never the live set
         unreg = sorted(s for s in sch if not SR.is_registered(s))
         listed = set(SR.REGISTRY)
         retired_listed = sorted(listed & set(HISTORY_CODES))
@@ -368,6 +419,60 @@ def main():
            f"wrong={wrong} not_retired={not_ret} label={lab} provenance={prov!r}")
     except Exception as exc:                                   # noqa: BLE001
         ck("R12", False, f"{type(exc).__name__}: {exc}")
+
+    # ── R13 (v1.9) — PAPER ONLY IS ITS OWN CLASS: decodes, never LIVE, never cash; dtp's own lists decode ──
+    try:
+        import config
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        today = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+        paper = getattr(SR, "PAPER", None)
+        bad = []
+        if not isinstance(paper, dict):
+            bad.append("no strategy_registry.PAPER table")
+            paper = {}
+        cps = dict(getattr(config, "PAPER_SETUPS", {}) or {})
+        o5p, rows = _otv5_paper_only(), _otv5_schema_rows()
+        ahead = {n for n in set(paper) - o5p if n in cps and str(cps[n][1]) > today}
+        if o5p != set(paper) - ahead:                                                          # (a)
+            bad.append(f"OTV5 paper-only {sorted(o5p)} != PAPER {sorted(paper)} (ahead of OTV5: {sorted(ahead)})")
+        if set(paper) != set(cps):                                                             # (b)
+            bad.append(f"PAPER {sorted(paper)} != config.PAPER_SETUPS {sorted(cps)}")
+        p_st = getattr(SR, "PAPER_ONLY", None)
+        live_days = set(config.setups_on(None)) | set(config.setups_on("2026-12-31")) | set(config.setups_on("2099-01-01"))
+        for n, h in paper.items():                                                             # (c)
+            if not (p_st and p_st != SR.LIVE and SR.status(n) == p_st and SR.code(n) == h[0] == PAPER_CODES.get(n)
+                    and SR.is_registered(n)):
+                bad.append(f"{n}: status {SR.status(n)!r} code {SR.code(n)!r}")
+            if n in SR.REGISTRY or n in getattr(SR, "HISTORICAL", {}) or n in SR.MANAGEMENT:
+                bad.append(f"{n} is also in another table")
+            if n in config.LIVE_SETUPS or n in live_days:
+                bad.append(f"{n} counted live by config.LIVE_SETUPS / setups_on")
+            if SR.OTV5 not in tuple(h[1]):
+                bad.append(f"{n} lineages {h[1]} lack OTV5")
+            if n in rows and n in cps:                                                         # (d)
+                boxes = _otv5_boxes_set(rows[n][0], "paper_only")
+                if boxes != {str(cps[n][0])}:
+                    bad.append(f"{n}: OTV5 boxes with {rows[n][0]} = paper_only {sorted(boxes)} != config box {cps[n][0]!r}")
+        bad += [f"config.LIVE_SETUPS {n} is {SR.status(n)!r}" for n in config.LIVE_SETUPS    # (e)
+                if n not in SR.REGISTRY or SR.status(n) != SR.LIVE]
+        bad += [f"config.RETIRED_SETUPS {n} is {SR.status(n)!r}" for n in getattr(config, "RETIRED_SETUPS", {})
+                if SR.status(n) != SR.RETIRED]
+        import io                                                                              # (f)
+        from contextlib import redirect_stdout
+        import trade_report as TR
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            TR.lineage_block([{"strategy": n, "_lineage": SR.OTV5} for n in sorted(paper) or ["FADE"]])
+        prov = buf.getvalue()
+        if "UNREGISTERED" in prov or "RETIRED" in prov or "every strategy in this window is registered" not in prov:
+            bad.append(f"PROVENANCE for {sorted(paper)}: {prov!r}")
+        ck("R13", not bad,
+           f"PAPER {sorted(paper)} == OTV5 paper-only {sorted(o5p)} == config.PAPER_SETUPS; each decodes, status "
+           f"{p_st}, never LIVE / cash; its box file matches; config's LIVE / RETIRED setups decode"
+           if not bad else "; ".join(bad))
+    except Exception as exc:                                   # noqa: BLE001
+        ck("R13", False, f"{type(exc).__name__}: {exc}")
 
     if _fails:
         print(f"\nRED — {len(_fails)} check(s) failed: {' '.join(_fails)}")

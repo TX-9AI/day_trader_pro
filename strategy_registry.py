@@ -1,4 +1,14 @@
-# day_trader_pro/strategy_registry.py — v1.14
+# day_trader_pro/strategy_registry.py — v1.15
+# v1.15 (2027-01-01) — dtp r643 / REG.1 (control's missing half of OTV5 r246 FADE.3). FADE IS REGISTERED, AS PAPER ONLY. OTV5
+#   r246 (landed 2026-12-31 22:14 UTC) added FADE, the 15:45 SPX trend fade (a 15-wide 0DTE SPXW debit spread, one a day,
+#   settled at intrinsic, trades row strategy FADE, paper_trade 1, lineage OTV5): box flag `fade` (off | paper_only only,
+#   default off; SPX paper_only), plan_state FLAG row, order_router NEVER_LIVE. dtp r640 (its brief half) landed first and
+#   never registered it, so code("FADE") was "?FAD", trade_report's PROVENANCE called its rows UNREGISTERED and
+#   check_strategy_registry went red at R2 / R11 the moment r246 became OTV5 HEAD. NEW PAPER and PAPER_ONLY: a third,
+#   separate table - a setup that trades PAPER ONLY while it is evaluated (config.PAPER_SETUPS names the same set). It
+#   decodes (code FADE) and status() reads PAPER_ONLY, never LIVE: it is NOT in REGISTRY (the live set), so no reader that
+#   asks status() == LIVE (weekly_facts' live book, fit_readiness' list) counts it, and going cash later (OTV5 FADE.4)
+#   moves it to REGISTRY and config's live list. check_strategy_registry v1.9 R13 pins it.
 # v1.14 (2026-11-27) — dtp r593 / FLEETCUT.1 — COMMENT ONLY: NVDA, AMD, META, CRM and AVGO were retired 2026-11-27 (the
 #   operator terminates the instances) and AAL left config.UNIVERSE; all six STAY in MAIN_BOXES / TEST_BOXES and in
 #   OTV5_SINCE, exactly as MU and PLTR did at r455, so the rows they wrote keep their lineage (removing one turns its
@@ -201,6 +211,7 @@ def box_lineage(box, day=None):
 
 
 LIVE, RETIRED = "live", "retired"
+PAPER_ONLY = "paper_only"      # v1.15 (r643): status of a PAPER entry - never LIVE, never cash
 
 # ── the registry: what TRADES ───────────────────────────────────────────────
 # code, status, which engines declare it, and what replaced it if retired.
@@ -211,6 +222,17 @@ REGISTRY = {
     "RunawayContinuation":  ("RWAY", LIVE,    (MAIN, TEST, OTV5), None),
     # r519 — OTV5's PARK (strategy/park.py, the 11:00 debit held to 15:45). Was the unregistered "?PAR".
     "PARK":                 ("PARK", LIVE,    (OTV5,),            None),
+}
+
+# ── paper only: setups under evaluation that never trade cash (v1.15, r643) ─
+# 🔑 Not REGISTRY: REGISTRY is the live set every status() == LIVE reader counts. Not HISTORICAL: a PAPER setup trades
+# today. The same names as config.PAPER_SETUPS, and exactly the OTV5 setups that cannot go live (a box flag key with no
+# `on` value, or execution/order_router.NEVER_LIVE); check_strategy_registry R13 pins all three.
+# name -> (code, which engines write it, what it is and why it is paper, by whose ruling)
+PAPER = {
+    "FADE":                 ("FADE", (OTV5,), "OTV5 r246 FADE.3 (2026-12-31): the 15:45 SPX trend fade, a 15-wide 0DTE SPXW "
+                             "debit spread settled at intrinsic; box flag fade = paper_only on SPX, NEVER_LIVE until FADE.4; "
+                             "the operator, 2026-12-30: PAPER ONLY on every box, the live SPX box included"),
 }
 
 # ── retired: a DECODE TABLE for rows already written, NOT a list ───────────
@@ -266,6 +288,7 @@ MANAGEMENT = {"CondorManagement": "CMGT", "CreditRoll": "ROLL"}
 
 CODES = {n: v[0] for n, v in REGISTRY.items()}
 CODES.update({n: v[0] for n, v in HISTORICAL.items()})     # v1.6: history decodes; it is not listed
+CODES.update({n: v[0] for n, v in PAPER.items()})          # v1.15: paper only decodes; it is not listed
 CODES.update(MANAGEMENT)
 
 UNREGISTERED_PREFIX = "?"
@@ -288,6 +311,8 @@ def status(name) -> str:
     e = REGISTRY.get(n)
     if e:
         return e[1]
+    if n in PAPER:                          # v1.15 (r643): paper only, never LIVE
+        return PAPER_ONLY
     return RETIRED if n in HISTORICAL else UNKNOWN
 
 
