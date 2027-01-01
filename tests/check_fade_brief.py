@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tests/check_fade_brief.py  v1.0
+day_trader_pro/tests/check_fade_brief.py  v1.1
+v1.1  2027-01-01  dtp r641 / BRIEF.15 — RE-POINTED, SAME CHECKS: fade_view v1.1's marker adds one L-143f verdict line per
+      candidate under the gate line, so MARKER (FB2, and FB5 / FB6 through it) carries the fixture's three lines (PI2
+      PASS rv_iv 1.109, PI1 TAKE gap_fill 0.62, G7 PASS PB_O 0.88). Nothing dropped or weakened; the verdicts' own
+      gate is tests/check_fade_verdicts.py.
 v1.0  2026-12-30  dtp r640 / BRIEF.14 (control's half of OTV5 r246 FADE.3). FADE, the 15:45 trend fade, is paper-traded on
       the SPX box (box flag fade = paper_only) and the operator will judge it from the daily recap charts. config v0.6.0
       PAPER_SETUPS / paper_setup_on, NEW tools/fade_view.py v1.0, tools/daily_brief.py v1.15, tools/scoreboard_weekly.py
@@ -67,7 +71,10 @@ MARKER = ["FADE · PAPER (15:45 → 16:00 settle)",
           "SPX 15:44 6,915.20 vs prior close 6,890.00 (+25.20)",
           "16:00 settle 6,890.12 (official close) · payoff 9.88 · P&L +$558.00 PAPER",
           "gap +12.3 (go 0.45) · snap +8.1 (1.30σ) · gap fill 62% · rv 0.142 vs IV 0.128 (rv/iv 1.11) · %B 0.88 · "
-          "debit 4.30 (29% of width)"]
+          "debit 4.30 (29% of width)",
+          "L-143f PI2 RV≥IV: PASS (skip) · rv_iv 1.109 ≥ 1.0",          # v1.1 (r641): one verdict line per candidate
+          "L-143f PI1 gap filled: TAKE · gap_fill 0.62 < 0.999",
+          "L-143f G7 %B: PASS (skip) · PB_O 0.88 ≥ 0.7339"]
 
 
 def ck(n, ok, msg=""):

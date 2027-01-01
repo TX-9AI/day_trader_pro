@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-day_trader_pro/tools/fade_view.py  v1.0  -  what the daily brief says about FADE, the paper-only 15:45 trend fade.
+day_trader_pro/tools/fade_view.py  v1.1  -  what the daily brief says about FADE, the paper-only 15:45 trend fade.
+v1.1  2027-01-01  dtp r641 / BRIEF.15 (REC-20261231-2) — EACH FADE PAPER TRADE CARRIES ONE TAKE / PASS VERDICT PER L-143f
+      GATE CANDIDATE. The operator, 2026-12-31: "That would be fine, same as how we selected c5" — a verdict per trade per
+      candidate so he can eyeball the filters while FADE paper trades from 2027-01-04. The rules are the frozen L-143f
+      FORWARD_PREREG's "Gates graded" rows (skip side; thresholds from the frozen ../thresholds.json, never re-fit):
+      PI2 RV_OVER_IV skip when rv_iv >= 1.0; PI1 GAP_FILLED skip when gap_fill >= 0.999; G7 PB_O skip when
+      PB_O >= 0.7338824903664034 (the prereg prints it 0.7339). PASS = the gate would skip the trade, TAKE = it would
+      keep it. Each reads the 15:45 gate record's own field (the trade's notes gate, else the DECISION line's), never a
+      recomputation; a missing / null / non-numeric / non-finite field is "n/a (missing <field>)", never guessed (the
+      prereg: a session lacking a required field is SKIP with the field named). NEW CANDIDATES, verdicts(g),
+      verdict_lines(g); marker_text adds one line per candidate under the gate line; status_line adds them to a booked
+      trade's sentence. Only the day's trade(s): a day with no trade row (DECLINE, NO PLAN, a TAKE with no row, a half
+      day) shows no verdict, and NOTHING here counts, totals or scores them across days (L-143f is a sealed forward
+      test read once at n >= 40 or 2027-03-05; until then CONTROL is blind).
 v1.0  2026-12-30  dtp r640 / BRIEF.14 (control's half of OTV5 r246 FADE.3) — NEW. The operator, 2026-12-30: FADE is
       paper-traded on the SPX box (box flag fade = paper_only) and he will switch it live after watching a few days of it
       in the daily recap charts; he wants to see the mechanics. Every full session at 15:45 ET: SPX's 15:44 1m close vs
@@ -184,6 +197,54 @@ def gate_line(g):
             f"({'n/a' if dp is None else format(100 * dp, '.0f') + '%'} of width)").replace("−n/a", "n/a")
 
 
+# v1.1 (BRIEF.15): the L-143f FORWARD_PREREG "Gates graded" candidates the operator follows, in his order:
+# (id, label, the gate record's field, skip when field >= this frozen threshold, the threshold as the prereg prints it)
+CANDIDATES = (
+    ("PI2", "RV≥IV", "rv_iv", 1.0, "1.0"),
+    ("PI1", "gap filled", "gap_fill", 0.999, "0.999"),
+    ("G7", "%B", "PB_O", 0.7338824903664034, "0.7339"),
+)
+
+
+def _finite(v):
+    """A gate field as a finite float, or None (missing, null, "", a bool, text, NaN or inf: the field is missing)."""
+    if v is None or isinstance(v, bool):
+        return None
+    x = _f(v)
+    if x is None or x != x or x in (float("inf"), float("-inf")):
+        return None
+    return x
+
+
+def verdicts(g):
+    """-> [(id, label, field, verdict, value, threshold text)] for one trade's 15:45 gate record, one per candidate:
+    verdict "PASS" when value >= threshold (the gate would skip it), "TAKE" when below, None when the field is missing
+    (value None). Nothing is counted or kept."""
+    g = g if isinstance(g, dict) else {}
+    out = []
+    for cid, label, field, thr, shown in CANDIDATES:
+        v = _finite(g.get(field))
+        out.append((cid, label, field, None if v is None else ("PASS" if v >= thr else "TAKE"), v, shown))
+    return out
+
+
+def verdict_lines(g):
+    """One text line per candidate: 'L-143f PI2 RV≥IV: PASS (skip) · rv_iv 1.109 ≥ 1.0', '... TAKE · gap_fill 0.62 <
+    0.999', or '... n/a (missing PB_O)'."""
+    out = []
+    for (cid, label, field, vd, v, shown), (_c, _l, _f_, thr, _s) in zip(verdicts(g), CANDIDATES):
+        head = f"L-143f {cid} {label}: "
+        dp = len(shown.split(".")[1]) if "." in shown else 0
+        if v is not None and float(shown) != thr and round(v, dp) == float(shown):
+            shown = format(thr, ".7g")          # a value that rounds to the printed 0.7339: print the frozen cut
+        if vd is None:
+            out.append(head + f"n/a (missing {field})")
+        else:
+            out.append(head + ("PASS (skip)" if vd == "PASS" else "TAKE")
+                       + f" · {field} {format(v, '.6g').replace('-', '−')} {'≥' if vd == 'PASS' else '<'} {shown}")
+    return out
+
+
 def facts_of(row, dec):
     """One FADE trade's facts from its row (the truth) and the DECISION line (prior close, gate when the notes lack it)."""
     n = parse_notes(row.get("notes"))
@@ -235,7 +296,7 @@ def marker_text(row, dec=None):
         f"{f['side']} spread {_k(f['k'])}/{_k(f['ks'])} · debit {deb}{odds}",
         _vs(f["spx1544"], f["prior"]),
         f"16:00 settle {st} ({_src(f['settle_src'])}) · payoff {pay} · P&L {money(f['pnl'])} PAPER",
-        gate_line(f["gate"])])
+        gate_line(f["gate"])] + verdict_lines(f["gate"]))            # v1.1: this trade's verdict per L-143f candidate
 
 
 def table_row(row, n, fee):
@@ -262,7 +323,7 @@ def status_line(day, rows, lines, src, half):
             out.append(f"{f['side']} spread {_k(f['k'])}/{_k(f['ks'])} bought at {f['debit']:.2f} debit at 15:45; "
                        f"{_vs(f['spx1544'], f['prior'])}; settled at {f['settle']:,.2f} ({_src(f['settle_src'])}) "
                        f"→ payoff {f['payoff']:.2f}, P&L {money(f['pnl'])} (paper, never in the cash figures). "
-                       f"Gate at 15:44: {gate_line(f['gate'])}."
+                       f"Gate at 15:44: {gate_line(f['gate'])}. This trade: {'; '.join(verdict_lines(f['gate']))}."
                        if f["debit"] is not None and f["settle"] is not None and f["payoff"] is not None else
                        f"trade {r.get('trade_id')} booked, P&L {money(f['pnl'])} (paper); its notes could not be read.")
         return head + " ".join(out)
